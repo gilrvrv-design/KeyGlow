@@ -6,6 +6,8 @@ An ESP32 runs the strip and serves a web app over its own Wi-Fi, so a phone or t
 
 STEM design capstone project.
 
+**Try the simulator in your browser:** https://gilrvrv-design.github.io/KeyGlow/
+
 ## What's in this repository
 
 | Folder | What it is |
