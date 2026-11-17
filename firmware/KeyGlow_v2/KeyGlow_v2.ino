@@ -18,11 +18,11 @@
     Serial Monitor (115200): 0-9 song, p play/pause, s stop, n next, m mode,
                              + / - tempo, l list, c calibrate, h help
 
-  Wiring (same as v1)
-    GPIO5 --[330 ohm]--> strip DIN ; shared GND ; 1000 uF across strip 5V/GND
+  Wiring
+    GPIO16 --[330 ohm]--> strip DIN ; shared GND ; 1000 uF across strip 5V/GND
 
   Libraries: "Adafruit NeoPixel" (Library Manager). WiFi, WebServer and ESPmDNS
-  come with the ESP32 board package. Board: "ESP32 Dev Module".
+  come with the ESP32 board package. Board: "ESP32 Dev Module" (a regular ESP32, not S3).
   Partition Scheme: "Huge APP (3MB No OTA/1MB SPIFFS)" — the piano samples need the room.
 */
 
@@ -38,14 +38,21 @@
 const char* WIFI_NAME     = "KeyGlow";
 const char* WIFI_PASSWORD = "keyglow123";      // at least 8 characters
 
-#define LED_PIN     5
+#define LED_PIN     16      // GPIO connected to the strip's DIN wire
 #define BUTTON_PIN  0       // BOOT button
-#define NUM_LEDS    180     // 1.25 m of 144 LED/m strip covers all 88 keys (A0-C8)
-#define BRIGHTNESS  50      // 0-255. Use a 5 V 3 A supply: 180 LEDs is too much for USB
+#define BRIGHTNESS  50      // 0-255
 
-const float   LEDS_PER_METER = 144.0;
+// ---- LED strip: use ONE of these two blocks ----
+// Test strip: 1 m, 60 LEDs/m. LED 0 sits over C2, so it covers about C2-C7.
+#define NUM_LEDS    60
+const float   LEDS_PER_METER = 60.0;
+const uint8_t LOWEST_NOTE    = 36;             // MIDI note under LED 0 (36 = C2)
+// Full piano: 1.25 m, 144 LEDs/m, all 88 keys (A0-C8). Needs a 5 V 3 A supply.
+// #define NUM_LEDS    180
+// const float   LEDS_PER_METER = 144.0;
+// const uint8_t LOWEST_NOTE    = 21;         // 21 = A0, the lowest piano key
+
 const float   KEY_PITCH_MM   = 165.0 / 12.0;
-const uint8_t LOWEST_NOTE    = 21;             // MIDI note under LED 0 (21 = A0, the lowest piano key)
 const float   LED_OFFSET     = 0.0;
 const bool    REVERSE_STRIP  = false;
 
@@ -79,6 +86,7 @@ char     songName[41] = "";
 uint16_t songBpm = 100;
 int      songIdx = 0;          // index into SONGS[], or -1 for an uploaded song
 uint8_t  songLo = 60, songHi = 72;
+uint16_t songVer = 0;          // goes up each time a song is loaded, so the page knows to fetch it
 
 enum State { IDLE, COUNT_IN, PLAYING, PAUSED, CALIBRATE };
 const char* STATE_NAMES[] = { "idle", "countin", "playing", "paused", "calibrate" };
@@ -173,6 +181,7 @@ void loadBuiltin(uint8_t i) {
   strlcpy(songName, s.name, sizeof(songName));
   songBpm = s.bpm;
   songIdx = i;
+  songVer++;
   computeRange();
 }
 
@@ -245,6 +254,7 @@ bool loadUploaded(const String& body, String& err) {
   strlcpy(songName, name, sizeof(songName));
   songBpm = bpm;
   songIdx = -1;
+  songVer++;
   computeRange();
   Serial.printf("Uploaded \"%s\": %u steps, %ld bpm\n", songName, count, bpm);
   checkRange();
@@ -422,6 +432,15 @@ void sendStatus() {
   j += ",\"next\":"; keysJson(j, nxt, true);
   j += ",\"lo\":"; j += String(songLo);
   j += ",\"hi\":"; j += String(songHi);
+  // For the page's sound: how far into the current step (or count-in) we are, in ms
+  unsigned long el = 0;
+  if (state == PLAYING && !stepMode) el = millis() - stepStartMs;
+  else if (state == PAUSED)          el = pausedElapsed;
+  else if (state == COUNT_IN)        el = millis() - stepStartMs;
+  j += ",\"el\":"; j += String(el);
+  j += ",\"bpm\":"; j += String(songBpm);
+  j += ",\"beats\":"; j += String(COUNT_IN_BEATS);
+  j += ",\"ver\":"; j += String(songVer);
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -460,6 +479,21 @@ void handleUpload() {
   sendStatus();
 }
 
+// The loaded song in the upload format, so the page can play it in time with the LEDs
+void handleSong() {
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/plain", "");
+  String chunk = String(songName) + "\n" + String(songBpm) + "\n";
+  for (uint16_t i = 0; i < stepCount; i++) {
+    chunk += String(steps[i].ms);
+    for (uint8_t k = 0; k < steps[i].n; k++) { chunk += ' '; chunk += String(steps[i].keys[k]); }
+    chunk += '\n';
+    if (chunk.length() > 1000) { server.sendContent(chunk); chunk = ""; }
+  }
+  if (chunk.length()) server.sendContent(chunk);
+  server.sendContent("");                       // end of the chunked reply
+}
+
 // Piano samples for the page's Preview button, e.g. /piano?n=Ds4
 void handlePiano() {
   String n = server.arg("n");
@@ -485,6 +519,7 @@ void setupWeb() {
   server.on("/cmd",               handleCmd);
   server.on("/upload", HTTP_POST, handleUpload);
   server.on("/piano",  HTTP_GET,  handlePiano);
+  server.on("/song",   HTTP_GET,  handleSong);
   server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
   server.begin();
 

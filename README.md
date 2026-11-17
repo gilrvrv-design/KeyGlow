@@ -20,15 +20,15 @@ STEM design capstone project.
 
 ## Hardware
 
-- ESP32 DevKit V1
-- WS2812B strip, 144 LEDs/m, 1.25 m (180 LEDs) to cover all 88 keys (A0–C8)
-- 5 V power supply, **3 A or more** (180 LEDs is too much for USB)
+- ESP32 DevKit (a regular ESP32 such as the WROOM-32; in Arduino choose **ESP32 Dev Module**)
+- WS2812B strip. Testing: 1 m at 60 LEDs/m (USB power is enough). Final: 1.25 m at 144 LEDs/m (180 LEDs) to cover all 88 keys (A0–C8)
+- 5 V power supply, **3 A or more** for the 180-LED strip
 - 330 Ω resistor, 1000 µF capacitor
 
 ### Wiring
 
 ```
-ESP32 GPIO5 ──[330 Ω]──> strip DIN
+ESP32 GPIO16 ──[330 Ω]──> strip DIN
 5 V supply  ───────────> strip 5V (also connect at the far end of the strip)
 GND         ───────────> strip GND and ESP32 GND (grounds must be shared)
 1000 µF capacitor across the strip's 5V and GND
@@ -41,7 +41,8 @@ GND         ───────────> strip GND and ESP32 GND (grounds 
 3. **v2 only:** Tools → Partition Scheme → **Huge APP (3MB No OTA/1MB SPIFFS)**. The piano samples need the space.
 4. Open `KeyGlow_v1.ino` or `KeyGlow_v2.ino` and upload.
 
-Settings at the top of each sketch: `NUM_LEDS`, `LEDS_PER_METER`, `LOWEST_NOTE` (21 = A0), `LED_OFFSET`, `BRIGHTNESS`.
+Settings at the top of `KeyGlow_v2.ino`: `LED_PIN` (16), `BRIGHTNESS`, and one of two LED strip blocks:
+the **test strip** (60 LEDs, 60/m, LED 0 over C2) is active; uncomment the **full piano** block (180 LEDs, 144/m, LED 0 over A0) when you upgrade, and comment out the test block.
 Use the **Calibrate** command (`c` in the Serial Monitor, or the button in the web app) to line the LEDs up with the C keys.
 
 ## Using v2
@@ -50,6 +51,7 @@ Use the **Calibrate** command (`c` in the Serial Monitor, or the button in the w
 2. Open **http://192.168.4.1** (or http://keyglow.local on Apple devices).
 3. Pick a built-in song, or upload a `.mid` file made for piano. Use **Preview** to hear it, then **Send to KeyGlow**.
 4. **Auto** mode plays at the set tempo; **Step** mode waits for you to tap **Next**.
+5. Tap **Sound: on** to hear the piano on the phone in time with the lights. The phone downloads the song, keeps its clock lined up with the ESP32's position, and schedules each note slightly ahead, so the sound lands within about 10 ms of the LED. With Bluetooth speakers, use **Sound timing** to make up for their delay.
 
 The BOOT button also works: tap to start, pause or step; hold for the next song.
 

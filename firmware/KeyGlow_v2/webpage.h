@@ -112,6 +112,17 @@ const char PAGE[] = R"KG(<!doctype html>
     <label class="tempo"><span>Tempo</span>
       <input type="range" id="tempo" min="30" max="200" step="5" value="100">
       <output id="tempoOut">100%</output></label>
+    <div class="row">
+      <button id="soundBtn" aria-pressed="false">Sound: off</button>
+      <span class="hint" id="soundHint">Plays the piano on this phone, in time with the lights.</span>
+    </div>
+    <div id="offsetRow" hidden>
+      <label class="tempo"><span>Sound timing</span>
+        <input type="range" id="offset" min="-300" max="300" step="10" value="0">
+        <output id="offsetOut" style="min-width:7.5em">0 ms</output></label>
+      <p class="hint">Leave at 0 for the phone's speaker. Bluetooth speakers are late: slide left until the sound matches the lights.
+        On an iPhone, turn the silent switch off.</p>
+    </div>
   </section>
 
   <section class="card">
@@ -175,11 +186,14 @@ function setOnline(on) {
 }
 function cmd(c, v) {
   const q = '/cmd?c=' + c + (v === undefined ? '' : '&v=' + encodeURIComponent(v));
-  return api(q).then(showStatus).catch(() => {});
+  const t0 = performance.now();
+  return api(q).then(s => { onTiming(s, performance.now() - t0); showStatus(s); }).catch(() => {});
 }
 async function poll() {
-  try { showStatus(await api('/status')); } catch (e) {}
-  setTimeout(poll, document.hidden ? 2000 : 300);
+  const t0 = performance.now();
+  try { const s = await api('/status'); onTiming(s, performance.now() - t0); showStatus(s); } catch (e) {}
+  const busy = st && (st.state === 'playing' || st.state === 'countin');
+  setTimeout(poll, document.hidden ? 2000 : busy ? 150 : 300);   // check more often while playing
 }
 
 // ------------------------------------------------------------ status display
@@ -497,7 +511,10 @@ class PianoSampler {
     src.connect(tone).connect(g).connect(this.out);
     src.start(at);
     src.stop(release + 0.6);
-    return src;
+    const ctx = this.ctx;
+    return { start: at, end: release + 0.6, stop() {               // fade out quickly instead of clicking
+      try { const t = ctx.currentTime; g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(0, t, 0.03); src.stop(t + 0.2); } catch (e) {}
+    } };
   }
 }
 
@@ -597,6 +614,157 @@ $('sendBtn').onclick = async () => {
 };
 
 window.addEventListener('resize', () => { if (piece && !$('midiPanel').hidden) drawRoll(piece.steps); });
+
+// ------------------------------------------------------------ sound in time with the LEDs
+// The phone downloads the song once. Every status reply says where the ESP32 is in
+// the song; the phone keeps its own audio clock lined up with that (allowing for the
+// time the reply took to arrive) and schedules piano notes a moment ahead, so the
+// sound lands when the LEDs change instead of after a network delay.
+let soundOn = false, songVer = -1, loadingSong = false, events = [], stepStart = [];
+let nextEv = 0, live = [], sync = null, syncKey = '', minRtt = Infinity, lastStepPlayed = -1;
+let offsetMs = 0;
+try { offsetMs = +localStorage.getItem('kgSoundOffset') || 0; } catch (e) {}
+
+const songPosAt = t => sync.P0 + (t - sync.t0) * 1000 * sync.ts;     // ms into the song, at 100% tempo
+
+function posFromStatus(s) {
+  const ts = s.tempo / 100;
+  if (s.state === 'countin') return s.el * ts - s.beats * 60000 / s.bpm;   // negative until the first note
+  return (stepStart[s.index] || 0) + s.el * ts;
+}
+
+async function loadSong(s) {
+  const r = await fetch('/song');
+  if (!r.ok) throw new Error('song');
+  const lines = (await r.text()).split('\n');
+  const name = lines[0];
+  const steps = lines.slice(2).filter(l => l.trim()).map(l => {
+    const v = l.trim().split(/\s+/).map(Number);
+    return { ms: v[0], keys: v.slice(1) };
+  });
+  stepStart = [];
+  let t = 0;
+  for (const st2 of steps) { stepStart.push(t); t += st2.ms; }
+  // If this is the file uploaded from this phone, use its loudness and pedal; otherwise use the steps
+  if (piece && songTitle === name && piece.steps.length === steps.length) {
+    events = piece.sound.filter(n => n.step >= 0).map(n => ({ t: stepStart[n.step], step: n.step, pitch: n.pitch, vel: n.vel, dur: n.dur }));
+  } else {
+    events = [];
+    steps.forEach((st2, i) => {
+      for (const k of st2.keys) {
+        if (k & HELD) continue;
+        let dur = st2.ms;
+        for (let j = i + 1; j < steps.length && steps[j].keys.some(x => (x & HELD) && (x & 127) === (k & 127)); j++) dur += steps[j].ms;
+        events.push({ t: stepStart[i], step: i, pitch: k & 127, vel: k & LEFT ? 70 : 85, dur });
+      }
+    });
+  }
+  const beat = 60000 / s.bpm;                       // count-in clicks
+  for (let b = 0; b < s.beats; b++) events.push({ t: -(s.beats - b) * beat, tick: true });
+  events.sort((a, b) => a.t - b.t);
+  songVer = s.ver;
+}
+
+function stopLive(onlyFuture) {
+  const now = sampler.ctx ? sampler.ctx.currentTime : 0;
+  live = live.filter(v => {
+    if (onlyFuture && v.start <= now) return true;
+    v.stop();
+    return false;
+  });
+}
+
+function hardSync(P, now, ts) {
+  stopLive(true);
+  sync = { P0: P, t0: now, ts };
+  nextEv = events.findIndex(e => e.t >= P - 20);
+  if (nextEv < 0) nextEv = events.length;
+}
+
+// Called with every status reply and how long it took (ms)
+function onTiming(s, rtt) {
+  if (!soundOn || !sampler.ctx || !s) return;
+  if (s.ver !== songVer) {
+    if (!loadingSong) { loadingSong = true; loadSong(s).catch(() => {}).finally(() => { loadingSong = false; }); }
+    stopLive(); sync = null; return;
+  }
+  // count-in and playing are one continuous timeline, so moving from one to the other isn't a jump
+  const key = [s.state === 'countin' ? 'playing' : s.state, s.mode, s.tempo, s.ver].join('|');
+  if (s.state === 'playing' && s.mode === 'step') {         // STEP: play each new step as soon as we hear of it
+    if (s.index !== lastStepPlayed) { lastStepPlayed = s.index; stopLive(); playStep(s.index); }
+    sync = null; syncKey = key; return;
+  }
+  lastStepPlayed = -1;
+  if (s.state !== 'countin' && s.state !== 'playing') { if (sync || live.length) stopLive(); sync = null; syncKey = key; return; }
+  minRtt = Math.min(minRtt, rtt);
+  const now = sampler.ctx.currentTime, ts = s.tempo / 100;
+  const P = posFromStatus(s) + (rtt / 2) * ts;              // the reply was made about half a round trip ago
+  if (!sync || key !== syncKey) hardSync(P, now, ts);
+  else {
+    const err = P - songPosAt(now);
+    if (Math.abs(err) > 120) hardSync(P, now, ts);           // big jump: someone skipped or the phone slept
+    else if (rtt < minRtt * 2 + 25) {                        // trust only quick replies, and nudge gently
+      sync.P0 = songPosAt(now) + err * 0.15; sync.t0 = now;
+    }
+  }
+  syncKey = key;
+}
+
+function playStep(i) {
+  const now = sampler.ctx.currentTime;
+  for (const e of events) if (e.step === i) {
+    const v = sampler.play(e.pitch, now, Math.min(e.dur, 1500) / 1000, e.vel);
+    if (v) live.push(v);
+  }
+}
+
+function tickAt(at) {
+  const ctx = sampler.ctx, o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.value = 1500;
+  g.gain.setValueAtTime(0.12, at); g.gain.exponentialRampToValueAtTime(0.0005, at + 0.05);
+  o.connect(g).connect(sampler.out); o.start(at); o.stop(at + 0.06);
+  return { start: at, end: at + 0.06, stop: () => { try { o.stop(); } catch (e) {} } };
+}
+
+// Every 25 ms: schedule the notes due in the next quarter second
+setInterval(() => {
+  if (!soundOn || !sync || !sampler.ctx) return;
+  const ctx = sampler.ctx, now = ctx.currentTime;
+  const lead = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) - offsetMs / 1000;   // play early by the phone's audio delay
+  const until = songPosAt(now + 0.25 + Math.max(0, lead));
+  while (nextEv < events.length && events[nextEv].t <= until) {
+    const e = events[nextEv++];
+    const when = sync.t0 + (e.t - sync.P0) / (1000 * sync.ts) - lead;
+    if (when < now - 0.08) continue;                         // already missed
+    const at = Math.max(when, now);
+    const v = e.tick ? tickAt(at) : sampler.play(e.pitch, at, e.dur / 1000 / sync.ts, e.vel);
+    if (v) live.push(v);
+  }
+  live = live.filter(v => v.end > now);
+}, 25);
+
+$('soundBtn').onclick = async () => {
+  const btn = $('soundBtn');
+  if (soundOn) {
+    soundOn = false; stopLive(); sync = null;
+    btn.textContent = 'Sound: off'; btn.setAttribute('aria-pressed', 'false');
+    $('offsetRow').hidden = true;
+    return;
+  }
+  btn.textContent = 'Loading piano…';
+  try { await sampler.start(); }
+  catch (err) { btn.textContent = 'Sound: off'; $('soundHint').textContent = 'Could not load the piano sound from KeyGlow.'; return; }
+  sampler.resume();
+  soundOn = true; songVer = -1; sync = null;
+  btn.textContent = 'Sound: on'; btn.setAttribute('aria-pressed', 'true');
+  $('offsetRow').hidden = false;
+};
+const showOffset = () => { $('offsetOut').textContent = offsetMs === 0 ? '0 ms' : `${Math.abs(offsetMs)} ms ${offsetMs < 0 ? 'earlier' : 'later'}`; };
+$('offset').value = offsetMs; showOffset();
+$('offset').oninput = e => {
+  offsetMs = +e.target.value; showOffset();
+  try { localStorage.setItem('kgSoundOffset', offsetMs); } catch (err) {}
+};
 
 // ------------------------------------------------------------ start
 (async function init() {
