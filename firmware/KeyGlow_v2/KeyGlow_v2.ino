@@ -2,10 +2,12 @@
   KeyGlow v2 — LED piano teaching attachment (ESP32 + WS2812B + Wi-Fi web app)
 
   New in v2
-    The ESP32 creates its own Wi-Fi network and serves a web page. On a phone,
-    tablet or laptop:
-      1. Join the Wi-Fi network "KeyGlow" (password below).
-      2. Open http://192.168.4.1  (or http://keyglow.local on Apple devices)
+    The ESP32 serves a web app. The first time, it makes its own Wi-Fi hotspot:
+      1. Join the Wi-Fi network "KeyGlow" (password keyglow123). The page opens
+         by itself, or open http://192.168.4.1
+      2. Under Wi-Fi, pick your home network and enter its password.
+    From then on KeyGlow joins your Wi-Fi, so your phone keeps its internet:
+    open http://keyglow.local or the address shown on the setup page.
     From the page you can pick songs, upload MIDI files, change tempo, switch
     AUTO/STEP mode and see the lit keys on an on-screen keyboard.
 
@@ -29,14 +31,19 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>
+#include <Preferences.h>
 #include <Adafruit_NeoPixel.h>
 #include "songs.h"
 #include "webpage.h"
 #include "piano_samples.h"
 
 // ============================ SETTINGS =====================================
-const char* WIFI_NAME     = "KeyGlow";
-const char* WIFI_PASSWORD = "keyglow123";      // at least 8 characters
+// KeyGlow's own hotspot, used the first time (to set up your Wi-Fi) and whenever
+// your Wi-Fi can't be found. Once set up, KeyGlow joins your Wi-Fi instead, so the
+// phone keeps its internet. Hold the BOOT button for 5 seconds to forget your Wi-Fi.
+const char* HOTSPOT_NAME     = "KeyGlow";
+const char* HOTSPOT_PASSWORD = "keyglow123";   // at least 8 characters
 
 #define LED_PIN     16      // GPIO connected to the strip's DIN wire
 #define BUTTON_PIN  0       // BOOT button
@@ -65,6 +72,8 @@ const uint8_t COUNT_IN_BEATS = 4;
 
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 WebServer server(80);
+DNSServer dns;            // makes phones open the setup page when they join the hotspot
+Preferences prefs;        // remembers your Wi-Fi in the ESP32's flash
 
 const uint32_t COLOR_RIGHT = Adafruit_NeoPixel::Color(0, 255, 40);    // right hand: play now
 const uint32_t COLOR_LEFT  = Adafruit_NeoPixel::Color(255, 100, 0);   // left hand: play now
@@ -508,11 +517,170 @@ void handlePiano() {
   server.send(404, "text/plain", "No such sample");
 }
 
-void setupWeb() {
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(WIFI_NAME, WIFI_PASSWORD);
-  MDNS.begin("keyglow");
+// ---------------------------------------------------------------- Wi-Fi
+String homeSsid, homePass;              // the Wi-Fi saved in flash
+bool   hotspotOn = false;
+enum JoinState { JOIN_IDLE, JOIN_TRYING, JOIN_OK, JOIN_FAILED };
+const char* JOIN_NAMES[] = { "idle", "trying", "ok", "failed" };
+JoinState joinState = JOIN_IDLE;
+String   joinSsid, joinPass;
+unsigned long joinStart = 0, hotspotEmptySince = 0, hotspotOffAt = 0;
 
+void restartMdns() { MDNS.end(); MDNS.begin("keyglow"); MDNS.addService("http", "tcp", 80); }
+
+void startHotspot() {
+  WiFi.mode(WIFI_AP_STA);                         // STA side is needed to scan for networks
+  WiFi.softAP(HOTSPOT_NAME, HOTSPOT_PASSWORD);
+  dns.start(53, "*", WiFi.softAPIP());
+  hotspotOn = true;
+  Serial.printf("Hotspot \"%s\" on — join it and open http://%s\n", HOTSPOT_NAME,
+                WiFi.softAPIP().toString().c_str());
+}
+
+void stopHotspot() {
+  dns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  hotspotOn = false;
+  hotspotOffAt = 0;
+  restartMdns();
+  Serial.printf("Hotspot off. KeyGlow is on \"%s\": open http://keyglow.local or http://%s\n",
+                homeSsid.c_str(), WiFi.localIP().toString().c_str());
+}
+
+void setupWifi() {
+  WiFi.persistent(false);                         // we keep the Wi-Fi details ourselves
+  WiFi.setHostname("keyglow");
+  prefs.begin("keyglow", false);
+  homeSsid = prefs.getString("ssid", "");
+  homePass = prefs.getString("pass", "");
+  if (homeSsid.length()) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(homeSsid.c_str(), homePass.c_str());
+    Serial.printf("Joining Wi-Fi \"%s\"", homeSsid.c_str());
+    unsigned long t0 = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) { delay(250); Serial.print('.'); }
+    Serial.println();
+    if (WiFi.status() == WL_CONNECTED) {
+      restartMdns();
+      Serial.printf("On your Wi-Fi: open http://keyglow.local or http://%s\n", WiFi.localIP().toString().c_str());
+      return;
+    }
+    Serial.println("Couldn't find it, so starting the KeyGlow hotspot instead.");
+    WiFi.disconnect(true);                        // stop retrying, so the hotspot stays steady
+  }
+  startHotspot();
+  restartMdns();
+}
+
+// Called from loop(): follows a connection attempt from the setup page, and turns
+// the hotspot off once KeyGlow is on your Wi-Fi and no one is using the hotspot.
+void wifiTick() {
+  if (hotspotOn) dns.processNextRequest();
+  if (joinState == JOIN_TRYING) {
+    if (WiFi.status() == WL_CONNECTED) {
+      joinState = JOIN_OK;
+      homeSsid = joinSsid; homePass = joinPass;
+      prefs.putString("ssid", homeSsid);          // saved only once it has worked
+      prefs.putString("pass", homePass);
+      restartMdns();
+      Serial.printf("Joined \"%s\": http://%s\n", homeSsid.c_str(), WiFi.localIP().toString().c_str());
+    } else if (millis() - joinStart > 20000) {
+      joinState = JOIN_FAILED;
+      WiFi.disconnect();
+      Serial.printf("Couldn't join \"%s\"\n", joinSsid.c_str());
+    }
+  }
+  if (hotspotOn && joinState != JOIN_TRYING && WiFi.status() == WL_CONNECTED) {
+    if (hotspotOffAt && millis() > hotspotOffAt) { stopHotspot(); return; }
+    if (WiFi.softAPgetStationNum() == 0) {
+      if (!hotspotEmptySince) hotspotEmptySince = millis();
+      else if (millis() - hotspotEmptySince > 30000) stopHotspot();
+    } else hotspotEmptySince = 0;
+  }
+}
+
+void forgetWifi() {
+  prefs.remove("ssid");
+  prefs.remove("pass");
+  Serial.println("Forgot the saved Wi-Fi. Restarting with the KeyGlow hotspot.");
+  flashLeds(NUM_LEDS, COLOR_C, 400);
+  delay(300);
+  ESP.restart();
+}
+
+void jsonString(String& j, const String& v) {     // adds "v" with quotes and escapes
+  j += '"';
+  for (size_t i = 0; i < v.length(); i++) {
+    char c = v[i];
+    if (c == '"' || c == '\\') { j += '\\'; j += c; }
+    else if ((uint8_t)c < 32) { char b[8]; snprintf(b, sizeof(b), "\\u%04x", c); j += b; }
+    else j += c;
+  }
+  j += '"';
+}
+
+void handleWifiStatus() {
+  String j = "{\"hotspot\":"; j += hotspotOn ? "true" : "false";
+  j += ",\"saved\":"; jsonString(j, homeSsid);
+  j += ",\"connected\":"; j += WiFi.status() == WL_CONNECTED ? "true" : "false";
+  j += ",\"ip\":\""; j += WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("");
+  j += "\",\"join\":\""; j += JOIN_NAMES[joinState];
+  j += "\",\"joining\":"; jsonString(j, joinSsid);
+  j += "}";
+  server.send(200, "application/json", j);
+}
+
+// Scans in the background: the first call starts it, later calls return the list
+void handleScan() {
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_FAILED) { WiFi.scanNetworks(true); n = WIFI_SCAN_RUNNING; }
+  if (n == WIFI_SCAN_RUNNING) { server.send(200, "application/json", "{\"scanning\":true}"); return; }
+  String j = "{\"scanning\":false,\"networks\":[";
+  bool first = true;
+  for (int i = 0; i < n; i++) {
+    String ssid = WiFi.SSID(i);
+    if (!ssid.length()) continue;
+    bool dup = false;                              // the strongest copy comes first
+    for (int k = 0; k < i; k++) if (WiFi.SSID(k) == ssid) { dup = true; break; }
+    if (dup) continue;
+    if (!first) j += ",";
+    j += "{\"ssid\":"; jsonString(j, ssid);
+    j += ",\"rssi\":"; j += String(WiFi.RSSI(i));
+    j += ",\"open\":"; j += WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false";
+    j += "}";
+    first = false;
+  }
+  j += "]}";
+  WiFi.scanDelete();
+  server.send(200, "application/json", j);
+}
+
+// Body: network name \n password
+void handleWifiJoin() {
+  String b = server.arg("plain");
+  int nl = b.indexOf('\n');
+  String ssid = nl < 0 ? b : b.substring(0, nl);
+  String pass = nl < 0 ? String("") : b.substring(nl + 1);
+  ssid.replace("\r", ""); pass.replace("\r", "");
+  if (!ssid.length() || ssid.length() > 32 || pass.length() > 63) {
+    server.send(400, "text/plain", "Network name or password is too long or empty");
+    return;
+  }
+  joinSsid = ssid; joinPass = pass;
+  joinState = JOIN_TRYING;
+  joinStart = millis();
+  hotspotEmptySince = 0;
+  server.send(200, "application/json", "{\"ok\":true}");
+  WiFi.disconnect();
+  WiFi.begin(joinSsid.c_str(), joinPass.c_str());
+  Serial.printf("Trying Wi-Fi \"%s\"...\n", joinSsid.c_str());
+}
+
+void handleWifiFinish()  { hotspotOffAt = millis() + 3000; server.send(200, "application/json", "{\"ok\":true}"); }
+void handleWifiForget()  { server.send(200, "application/json", "{\"ok\":true}"); delay(200); forgetWifi(); }
+
+void setupWeb() {
   server.on("/",       HTTP_GET,  [] { server.send(200, "text/html", PAGE); });
   server.on("/info",   HTTP_GET,  handleInfo);
   server.on("/status", HTTP_GET,  sendStatus);
@@ -520,11 +688,22 @@ void setupWeb() {
   server.on("/upload", HTTP_POST, handleUpload);
   server.on("/piano",  HTTP_GET,  handlePiano);
   server.on("/song",   HTTP_GET,  handleSong);
-  server.onNotFound([] { server.send(404, "text/plain", "Not found"); });
+  server.on("/wifi",   HTTP_GET,  handleWifiStatus);
+  server.on("/scan",   HTTP_GET,  handleScan);
+  server.on("/wifi/join",   HTTP_POST, handleWifiJoin);
+  server.on("/wifi/finish", HTTP_POST, handleWifiFinish);
+  server.on("/wifi/forget", HTTP_POST, handleWifiForget);
+  server.onNotFound([] {
+    // On the hotspot, phones check a web address to see if there's internet:
+    // send them to the KeyGlow page, so it pops up by itself.
+    if (hotspotOn && server.hostHeader() != WiFi.softAPIP().toString()) {
+      server.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
+      server.send(302, "text/plain", "");
+      return;
+    }
+    server.send(404, "text/plain", "Not found");
+  });
   server.begin();
-
-  Serial.printf("Wi-Fi \"%s\" ready — open http://%s\n", WIFI_NAME,
-                WiFi.softAPIP().toString().c_str());
 }
 
 // ---------------------------------------------------------------- button + serial
@@ -544,11 +723,15 @@ void handleButton() {
   bool down = digitalRead(BUTTON_PIN) == LOW;
   unsigned long now = millis();
   if (down && !wasDown) { downAt = now; longFired = false; }
-  if (down && !longFired && now - downAt > 800) {
+  if (down && !longFired && now - downAt > 5000) {          // 5 s: forget the Wi-Fi
     longFired = true;
-    selectSong(songIdx < 0 ? 0 : (songIdx + 1) % NUM_SONGS);
+    forgetWifi();
   }
-  if (!down && wasDown && !longFired && now - downAt > 30) shortPress();
+  if (!down && wasDown && !longFired) {
+    unsigned long held = now - downAt;
+    if (held > 800) selectSong(songIdx < 0 ? 0 : (songIdx + 1) % NUM_SONGS);   // long press: next song
+    else if (held > 30) shortPress();                                          // tap
+  }
   wasDown = down;
 }
 
@@ -558,7 +741,8 @@ void printHelp() {
     "  0-9  pick song        p  play / pause     s  stop\n"
     "  n    next step        m  AUTO / STEP mode\n"
     "  +    faster           -  slower           l  list songs\n"
-    "  c    calibrate        h  help\n");
+    "  c    calibrate        w  Wi-Fi address      h  help\n"
+    "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
 void printSongs() {
@@ -581,6 +765,11 @@ void handleSerial() {
       case '-': setTempo(tempoScale / 1.1f); break;
       case 'l': printSongs(); break;
       case 'c': startCalibrate(); break;
+      case 'w':
+        if (WiFi.status() == WL_CONNECTED)
+          Serial.printf("On Wi-Fi \"%s\": http://keyglow.local or http://%s\n", homeSsid.c_str(), WiFi.localIP().toString().c_str());
+        if (hotspotOn) Serial.printf("Hotspot \"%s\" is on: http://%s\n", HOTSPOT_NAME, WiFi.softAPIP().toString().c_str());
+        break;
       case 'h': printHelp(); break;
       default: break;
     }
@@ -599,6 +788,7 @@ void setup() {
   delay(500);
   Serial.println("\n=== KeyGlow v2 ===");
   loadBuiltin(0);
+  setupWifi();
   setupWeb();
   printHelp();
   printSongs();
@@ -607,6 +797,7 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  wifiTick();
   handleSerial();
   handleButton();
   update();

@@ -78,6 +78,10 @@ const char PAGE[] = R"KG(<!doctype html>
   .sendrow { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; margin-top: 6px; }
   .check { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); min-height: 36px; }
   .check input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .banner { border-color: var(--accent); background: var(--accent-soft); }
+  input.text { font: inherit; color: var(--text); background: #26262e; border: 1px solid var(--line); border-radius: 10px;
+               padding: 9px 10px; width: 100%; min-height: 44px; }
+  a { color: var(--accent); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -88,6 +92,12 @@ const char PAGE[] = R"KG(<!doctype html>
 </header>
 
 <main>
+  <section class="card banner" id="wifiBanner" hidden>
+    <b>Want to keep your internet?</b>
+    <p class="hint" style="margin:4px 0 10px">While this phone is on the KeyGlow hotspot, other apps can't go online.
+      Connect KeyGlow to your home Wi-Fi once, and your phone stays on its normal Wi-Fi.</p>
+    <button id="bannerSetup" class="primary">Set up Wi-Fi</button>
+  </section>
   <section class="card">
     <div class="label">Now loaded</div>
     <div id="songName">—</div>
@@ -145,6 +155,27 @@ const char PAGE[] = R"KG(<!doctype html>
     </div>
     <p id="uploadMsg" class="msg"></p>
     <p class="hint">Piano sound: Salamander Grand Piano by Alexander Holm (CC BY 3.0).</p>
+  </section>
+
+  <section class="card" id="wifiCard">
+    <h2>Wi-Fi</h2>
+    <p id="wifiStatus" class="hint" style="margin-top:0">Checking…</p>
+    <div id="wifiForm" class="stack" hidden>
+      <label class="stack"><span class="label">Your Wi-Fi network</span><select id="ssidSel"></select></label>
+      <input id="ssidOther" class="text" placeholder="Network name" autocomplete="off" autocapitalize="off" hidden>
+      <label class="stack"><span class="label">Password</span>
+        <input id="wifiPass" class="text" type="password" autocomplete="off" autocapitalize="off"></label>
+      <label class="check"><input type="checkbox" id="showPass"> Show password</label>
+      <div class="sendrow"><button id="scanBtn">Search again</button><button id="joinBtn" class="primary">Connect KeyGlow</button></div>
+    </div>
+    <div id="wifiDone" class="stack" hidden>
+      <p class="msg ok" style="margin:0"><b>Connected!</b> From now on, open KeyGlow at:</p>
+      <p id="doneLinks" class="hint" style="margin:0"></p>
+      <p class="hint" style="margin:0">Bookmark it. Then tap Finish: KeyGlow turns its hotspot off and your phone goes back to your normal Wi-Fi.</p>
+      <button id="finishBtn" class="primary">Finish</button>
+    </div>
+    <div class="row"><button id="wifiChange">Set up Wi-Fi</button><button id="wifiForget" hidden>Forget Wi-Fi</button></div>
+    <p id="wifiMsg" class="msg"></p>
   </section>
 
   <section class="card">
@@ -766,6 +797,104 @@ $('offset').oninput = e => {
   try { localStorage.setItem('kgSoundOffset', offsetMs); } catch (err) {}
 };
 
+// ------------------------------------------------------------ Wi-Fi setup
+let wifi = null, scanTimer = null, forgetArmed = null;
+function wmsg(text, kind) { const m = $('wifiMsg'); m.textContent = text; m.className = 'msg ' + (kind || ''); }
+const link = a => `<a href="${a}">${a.replace('http://', '')}</a>`;
+
+async function loadWifi() {
+  try { wifi = await api('/wifi'); } catch (e) { return; }
+  const s = $('wifiStatus');
+  if (!wifi.hotspot) {
+    s.innerHTML = `KeyGlow is on your Wi-Fi <b></b>. Open it at ${link('http://keyglow.local')} or ${link('http://' + wifi.ip)}. Bookmark one of them.`;
+    s.querySelector('b').textContent = '“' + wifi.saved + '”';
+  } else if (wifi.connected) {
+    s.innerHTML = `KeyGlow is on <b></b> at ${link('http://' + wifi.ip)}. Its own hotspot turns off once you leave it.`;
+    s.querySelector('b').textContent = '“' + wifi.saved + '”';
+  } else if (wifi.saved) {
+    s.innerHTML = `KeyGlow couldn't find <b></b>, so it made its own hotspot.`;
+    s.querySelector('b').textContent = '“' + wifi.saved + '”';
+  } else {
+    s.textContent = 'KeyGlow is using its own hotspot, so this phone has no internet while it\'s connected.';
+  }
+  $('wifiBanner').hidden = !(wifi.hotspot && !wifi.connected);
+  $('wifiForget').hidden = !wifi.saved;
+  $('wifiChange').textContent = wifi.saved ? 'Change Wi-Fi' : 'Set up Wi-Fi';
+}
+
+function openWifiForm() {
+  $('wifiForm').hidden = false; $('wifiDone').hidden = true; wmsg('');
+  $('wifiCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  scan();
+}
+async function scan() {
+  clearTimeout(scanTimer);
+  const sel = $('ssidSel');
+  sel.innerHTML = '<option>Searching for networks…</option>'; sel.disabled = true;
+  let r;
+  try { r = await api('/scan'); } catch (e) { sel.innerHTML = '<option>Could not search</option>'; return; }
+  if (r.scanning) { scanTimer = setTimeout(scan, 1000); return; }
+  sel.innerHTML = ''; sel.disabled = false;
+  r.networks.sort((a, b) => b.rssi - a.rssi).forEach(n => {
+    const o = document.createElement('option');
+    o.value = n.ssid;
+    o.textContent = n.ssid + (n.rssi > -60 ? ' · strong' : n.rssi > -75 ? ' · good' : ' · weak') + (n.open ? ' · no password' : '');
+    sel.appendChild(o);
+  });
+  const other = document.createElement('option'); other.value = '\u0000other'; other.textContent = 'Other network…';
+  sel.appendChild(other);
+  if (wifi && wifi.saved && r.networks.some(n => n.ssid === wifi.saved)) sel.value = wifi.saved;
+  pickChanged();
+}
+function pickChanged() { $('ssidOther').hidden = $('ssidSel').value !== '\u0000other'; }
+
+async function join() {
+  const ssid = $('ssidSel').value === '\u0000other' ? $('ssidOther').value.trim() : $('ssidSel').value;
+  if (!ssid || ssid === 'Searching for networks…') { wmsg('Pick your Wi-Fi network first.', 'warn'); return; }
+  $('joinBtn').disabled = true;
+  wmsg(`Connecting to “${ssid}”… this takes up to 20 seconds. If your phone drops off the KeyGlow Wi-Fi, rejoin it.`);
+  try { await api('/wifi/join', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: ssid + '\n' + $('wifiPass').value }); }
+  catch (e) { wmsg('Could not send: ' + e.message, 'bad'); $('joinBtn').disabled = false; return; }
+  const t0 = Date.now();
+  while (Date.now() - t0 < 45000) {
+    await new Promise(r => setTimeout(r, 1000));
+    let w; try { w = await api('/wifi'); } catch (e) { continue; }   // the phone may drop off for a moment
+    if (w.join === 'ok') {
+      wifi = w; $('joinBtn').disabled = false; $('wifiForm').hidden = true; wmsg('');
+      $('doneLinks').innerHTML = `${link('http://keyglow.local')} on iPhone, iPad, Mac and Windows<br>${link('http://' + w.ip)} on any device, including Android`;
+      $('wifiDone').hidden = false;
+      loadWifi();
+      return;
+    }
+    if (w.join === 'failed') break;
+  }
+  $('joinBtn').disabled = false;
+  wmsg(`Couldn't join “${ssid}”. Check the password. KeyGlow needs a 2.4 GHz network: if your router has separate 2.4 and 5 GHz names, pick the 2.4 GHz one. School and work networks that ask for a username won't work.`, 'bad');
+}
+
+$('wifiChange').onclick = openWifiForm;
+$('bannerSetup').onclick = openWifiForm;
+$('scanBtn').onclick = scan;
+$('ssidSel').onchange = pickChanged;
+$('showPass').onchange = e => { $('wifiPass').type = e.target.checked ? 'text' : 'password'; };
+$('joinBtn').onclick = join;
+$('finishBtn').onclick = async () => {
+  try { await api('/wifi/finish', { method: 'POST' }); } catch (e) {}
+  $('finishBtn').disabled = true;
+  wmsg('KeyGlow\'s hotspot is turning off. Your phone will go back to your normal Wi-Fi; then open one of the addresses above.', 'ok');
+};
+$('wifiForget').onclick = async () => {
+  const b = $('wifiForget');
+  if (!forgetArmed) {                                   // ask once more before forgetting
+    b.textContent = 'Tap again to forget';
+    forgetArmed = setTimeout(() => { forgetArmed = null; b.textContent = 'Forget Wi-Fi'; }, 4000);
+    return;
+  }
+  clearTimeout(forgetArmed); forgetArmed = null;
+  try { await api('/wifi/forget', { method: 'POST' }); } catch (e) {}
+  wmsg('KeyGlow forgot the Wi-Fi and is restarting with its own hotspot. Join "KeyGlow" to set it up again.', 'ok');
+};
+
 // ------------------------------------------------------------ start
 (async function init() {
   drawKeyboard(60, 72);
@@ -774,6 +903,7 @@ $('offset').oninput = e => {
   }
   renderSongs();
   poll();
+  loadWifi();
 })();
 </script>
 </body>

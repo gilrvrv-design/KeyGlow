@@ -47,13 +47,21 @@ Use the **Calibrate** command (`c` in the Serial Monitor, or the button in the w
 
 ## Using v2
 
-1. Join the Wi-Fi network **KeyGlow** (password `keyglow123`).
-2. Open **http://192.168.4.1** (or http://keyglow.local on Apple devices).
-3. Pick a built-in song, or upload a `.mid` file made for piano. Use **Preview** to hear it, then **Send to KeyGlow**.
-4. **Auto** mode plays at the set tempo; **Step** mode waits for you to tap **Next**.
-5. Tap **Sound: on** to hear the piano on the phone in time with the lights. The phone downloads the song, keeps its clock lined up with the ESP32's position, and schedules each note slightly ahead, so the sound lands within about 10 ms of the LED. With Bluetooth speakers, use **Sound timing** to make up for their delay.
+**First time: connect KeyGlow to your Wi-Fi**
+1. On your phone, join the Wi-Fi network **KeyGlow** (password `keyglow123`). The KeyGlow page opens by itself; if not, open **http://192.168.4.1**.
+2. Tap **Set up Wi-Fi**, pick your home network (it must be **2.4 GHz**), enter its password and tap **Connect KeyGlow**.
+3. The page shows KeyGlow's new address. Bookmark it, then tap **Finish**. KeyGlow turns its hotspot off and your phone goes back to its normal Wi-Fi, with internet.
 
-The BOOT button also works: tap to start, pause or step; hold for the next song.
+**Every time after that**
+1. Open **http://keyglow.local** (iPhone, iPad, Mac, Windows) or the number address shown during setup (any device, including Android).
+2. Pick a built-in song, or upload a `.mid` file made for piano. Use **Preview** to hear it, then **Send to KeyGlow**.
+3. **Auto** mode plays at the set tempo; **Step** mode waits for you to tap **Next**.
+4. Tap **Sound: on** to hear the piano on the phone in time with the lights. The phone downloads the song, keeps its clock lined up with the ESP32's position, and schedules each note slightly ahead, so the sound lands within about 10 ms of the LED. With Bluetooth speakers, use **Sound timing** to make up for their delay.
+
+If KeyGlow can't find your Wi-Fi (for example at school), it starts its own **KeyGlow** hotspot again, so it always works.
+To forget the saved Wi-Fi, tap **Forget Wi-Fi** on the page, or hold the **BOOT** button for 5 seconds.
+
+The BOOT button also works: tap to start, pause or step; hold for 1 second for the next song; hold for 5 seconds to forget the Wi-Fi.
 
 ## How a MIDI file becomes lights
 
