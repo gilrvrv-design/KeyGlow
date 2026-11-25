@@ -49,19 +49,32 @@ const char* HOTSPOT_PASSWORD = "keyglow123";   // at least 8 characters
 #define BUTTON_PIN  0       // BOOT button
 #define BRIGHTNESS  50      // 0-255
 
-// ---- LED strip: use ONE of these two blocks ----
-// Test strip: 1 m, 60 LEDs/m. LED 0 sits over C2, so it covers about C2-C7.
-#define NUM_LEDS    60
-const float   LEDS_PER_METER = 60.0;
-const uint8_t LOWEST_NOTE    = 36;             // MIDI note under LED 0 (36 = C2)
-// Full piano: 1.25 m, 144 LEDs/m, all 88 keys (A0-C8). Needs a 5 V 3 A supply.
-// #define NUM_LEDS    180
-// const float   LEDS_PER_METER = 144.0;
+// ---- LED strip: use ONE of these blocks ----
+// Place the strip so its FIRST LED is at the LEFT EDGE of the LOWEST_NOTE key
+// (LOWEST_NOTE must be a white key), then check with Calibrate.
+//
+// Adafruit NeoPixel 332 LED/m silicone bead, 0.5 m = 166 LEDs: about 3 octaves, C3 to B5.
+#define NUM_LEDS    166
+const float   LEDS_PER_METER = 332.0;
+const uint8_t LOWEST_NOTE    = 48;             // 48 = C3
+// 1 m test strip, 60 LEDs/m: about C2 to C7 (some neighbouring keys share an LED).
+// #define NUM_LEDS    60
+// const float   LEDS_PER_METER = 60.0;
+// const uint8_t LOWEST_NOTE    = 36;         // 36 = C2
+// Full piano, all 88 keys (A0-C8), about 1.23 m. At 332 LEDs/m that is about 410 LEDs.
+// #define NUM_LEDS    410
+// const float   LEDS_PER_METER = 332.0;
 // const uint8_t LOWEST_NOTE    = 21;         // 21 = A0, the lowest piano key
 
-const float   KEY_PITCH_MM   = 165.0 / 12.0;
-const float   LED_OFFSET     = 0.0;
-const bool    REVERSE_STRIP  = false;
+const float   LED_OFFSET     = 0.0;            // shift all lights by this many LEDs (can be 0.5 etc.)
+const bool    REVERSE_STRIP  = false;          // true if the strip's input end is at the right
+
+// Piano key sizes. Each key lights the LEDs behind the part of it you can see at the
+// back of the keyboard: white keys between their black neighbours, black keys where
+// they really sit (a little off-centre, as on a real piano).
+const float WHITE_KEY_MM = 165.0 / 7;          // a standard octave is 165 mm wide
+const float BLACK_KEY_MM = 11.0;               // width of a black key
+const float KEY_GAP_MM   = 1.5;                // dark gap between neighbouring keys' lights
 
 const float   GAP_FRACTION   = 0.15;           // keys go dark for the last 15% before they're played again
 const uint8_t COUNT_IN_BEATS = 4;
@@ -112,17 +125,67 @@ unsigned long stepMs(uint16_t i) { return (unsigned long)(steps[i].ms / tempoSca
 unsigned long beatMs()           { return (unsigned long)(60000.0 / (songBpm * tempoScale)); }
 uint8_t pitchOf(uint16_t k)      { return k & 127; }
 
-int ledForNote(uint8_t pitch) {
-  if (pitch == REST || pitch < LOWEST_NOTE) return -1;
-  float pos = LED_OFFSET + (pitch - LOWEST_NOTE) * KEY_PITCH_MM * LEDS_PER_METER / 1000.0;
-  int i = (int)lroundf(pos);
-  if (i < 0 || i >= NUM_LEDS) return -1;
-  return REVERSE_STRIP ? (NUM_LEDS - 1 - i) : i;
+// ---- which LEDs belong to which key
+bool isBlackKey(uint8_t p) { uint8_t n = p % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; }
+
+// Black keys split C-E into 5 equal parts and F-B into 7, so they sit off-centre
+float blackCentreMM(uint8_t p) {
+  const float ce = 3 * WHITE_KEY_MM / 5, fb = 4 * WHITE_KEY_MM / 7;
+  switch (p % 12) {
+    case 1:  return 1.5 * ce;                       // C#
+    case 3:  return 3.5 * ce;                       // D#
+    case 6:  return 3 * WHITE_KEY_MM + 1.5 * fb;    // F#
+    case 8:  return 3 * WHITE_KEY_MM + 3.5 * fb;    // G#
+    default: return 3 * WHITE_KEY_MM + 5.5 * fb;    // A#
+  }
 }
 
+// Left edge of white key p, in mm from the left edge of the lowest C (MIDI 0)
+float whiteLeftMM(uint8_t p) {
+  static const uint8_t WHITE_INDEX[12] = { 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6 };
+  return (p / 12) * 7 * WHITE_KEY_MM + WHITE_INDEX[p % 12] * WHITE_KEY_MM;
+}
+
+// The part of key p that is lit, in mm from the left edge of the lowest C (MIDI 0)
+void keySpanMM(uint8_t p, float& a, float& b) {
+  if (isBlackKey(p)) {
+    float c = (p / 12) * 7 * WHITE_KEY_MM + blackCentreMM(p);
+    a = c - BLACK_KEY_MM / 2; b = c + BLACK_KEY_MM / 2;
+  } else {
+    a = whiteLeftMM(p); b = a + WHITE_KEY_MM;
+    float l, r;
+    if (p > 21  && isBlackKey(p - 1)) { keySpanMM(p - 1, l, r); a = max(a, r); }   // trim off black neighbours
+    if (p < 108 && isBlackKey(p + 1)) { keySpanMM(p + 1, l, r); b = min(b, l); }
+  }
+  a += KEY_GAP_MM / 2; b -= KEY_GAP_MM / 2;
+}
+
+int16_t keyFirst[128], keyLast[128];            // LED range of each key, -1 = not on the strip
+
+void computeKeyLeds() {
+  const float origin = whiteLeftMM(LOWEST_NOTE);  // the strip's first LED starts here
+  const float pitch = 1000.0 / LEDS_PER_METER;   // mm between LEDs; LED i's centre is at (i + 0.5 - LED_OFFSET) * pitch
+  for (int p = 0; p < 128; p++) {
+    keyFirst[p] = keyLast[p] = -1;
+    if (p < 21 || p > 108) continue;              // not a piano key
+    float a, b;
+    keySpanMM(p, a, b);
+    a -= origin; b -= origin;
+    int first = (int)ceilf(a / pitch - 0.5 + LED_OFFSET);
+    int last  = (int)floorf(b / pitch - 0.5 + LED_OFFSET);
+    if (first > last) first = last = (int)lroundf((a + b) / 2 / pitch - 0.5 + LED_OFFSET);   // sparse strip: nearest LED
+    if (last < 0 || first >= NUM_LEDS) continue;
+    first = max(first, 0); last = min(last, NUM_LEDS - 1);
+    if (REVERSE_STRIP) { int f = NUM_LEDS - 1 - last; last = NUM_LEDS - 1 - first; first = f; }
+    keyFirst[p] = first; keyLast[p] = last;
+  }
+}
+
+bool onStrip(uint8_t pitch) { return pitch < 128 && keyFirst[pitch] >= 0; }
+
 void lightNote(uint8_t pitch, uint32_t color) {
-  int i = ledForNote(pitch);
-  if (i >= 0) strip.setPixelColor(i, color);
+  if (!onStrip(pitch)) return;
+  for (int i = keyFirst[pitch]; i <= keyLast[pitch]; i++) strip.setPixelColor(i, color);
 }
 
 // A step "needs playing" if it strikes at least one new key
@@ -143,8 +206,8 @@ bool heldIntoNext(uint16_t i, uint8_t pitch) {
   return false;
 }
 
-int lowestCovered()  { for (int p = 1; p < 128; p++)  if (ledForNote(p) >= 0) return p; return 0; }
-int highestCovered() { for (int p = 108; p > 0; p--)  if (ledForNote(p) >= 0) return p; return 0; }   // 108 = C8, top key of a piano
+int lowestCovered()  { for (int p = 1; p < 128; p++)  if (onStrip(p)) return p; return 0; }
+int highestCovered() { for (int p = 108; p > 0; p--)  if (onStrip(p)) return p; return 0; }   // 108 = C8, top key of a piano
 
 void flashLeds(uint8_t count, uint32_t color, uint16_t ms) {
   strip.clear();
@@ -170,7 +233,7 @@ void checkRange() {
   uint16_t outside = 0;
   for (uint16_t i = 0; i < stepCount; i++)
     for (uint8_t k = 0; k < steps[i].n; k++)
-      if (!(steps[i].keys[k] & HELD) && ledForNote(pitchOf(steps[i].keys[k])) < 0) outside++;
+      if (!(steps[i].keys[k] & HELD) && !onStrip(pitchOf(steps[i].keys[k]))) outside++;
   if (outside)
     Serial.printf("  Warning: %u notes are outside the LED strip and won't light\n", outside);
 }
@@ -780,6 +843,7 @@ void handleSerial() {
 void setup() {
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+  computeKeyLeds();
   strip.begin();
   strip.setBrightness(BRIGHTNESS);
   strip.clear();

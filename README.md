@@ -21,7 +21,7 @@ STEM design capstone project.
 ## Hardware
 
 - ESP32 DevKit (a regular ESP32 such as the WROOM-32; in Arduino choose **ESP32 Dev Module**)
-- WS2812B strip. Testing: 1 m at 60 LEDs/m (USB power is enough). Final: 1.25 m at 144 LEDs/m (180 LEDs) to cover all 88 keys (A0–C8)
+- A dense NeoPixel (WS2812B-type) strip. Now: Adafruit NeoPixel 332 LED/m silicone bead strip, 0.5 m (166 LEDs), covering C3–B5. All 88 keys (A0–C8) need about 1.23 m: about 410 LEDs at 332/m
 - 5 V power supply, **3 A or more** for the 180-LED strip
 - 330 Ω resistor, 1000 µF capacitor
 
@@ -42,7 +42,9 @@ GND         ───────────> strip GND and ESP32 GND (grounds 
 4. Open `KeyGlow_v1.ino` or `KeyGlow_v2.ino` and upload.
 
 Settings at the top of `KeyGlow_v2.ino`: `LED_PIN` (16), `BRIGHTNESS`, and one of two LED strip blocks:
-the **test strip** (60 LEDs, 60/m, LED 0 over C2) is active; uncomment the **full piano** block (180 LEDs, 144/m, LED 0 over A0) when you upgrade, and comment out the test block.
+the **0.5 m 332/m strip** (starts at C3) is active; there are also blocks for a 60/m test strip and for the full piano. Place the strip so its first LED is at the **left edge** of the `LOWEST_NOTE` key.
+
+Each key lights a short bar of LEDs behind the part of it you can see at the back of the keyboard: white keys between their black neighbours, black keys where they really sit (slightly off-centre, as on a real piano). On a dense strip that is about 5 LEDs per white key and 3–4 per black key, with a small dark gap between keys. Key sizes are set by `WHITE_KEY_MM`, `BLACK_KEY_MM` and `KEY_GAP_MM`.
 Use the **Calibrate** command (`c` in the Serial Monitor, or the button in the web app) to line the LEDs up with the C keys.
 
 ## Using v2

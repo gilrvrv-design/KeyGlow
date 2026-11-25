@@ -88,7 +88,7 @@
 <div class="wrap">
   <header>
     <h1>Key<span>Glow</span> Simulator</h1>
-    <p>A copy of the v2 firmware logic running in your browser. Drawn to real size: a 1.25&nbsp;m strip of 144 LEDs per metre over all 88 keys, 165&nbsp;mm per octave.</p>
+    <p>A copy of the v2 firmware logic running in your browser. Drawn to real size: a dense LED strip over all 88 keys, 165&nbsp;mm per octave. Each key lights the LEDs behind it.</p>
   </header>
 
   <section class="card stage" aria-label="Piano and LED strip">
@@ -153,10 +153,8 @@
         <h2>Hardware settings</h2>
         <p class="hint">These match the constants at the top of <code>KeyGlow_v2.ino</code>. Change them to see their effect.</p>
         <label class="slider"><span>LEDs/metre</span>
-          <select id="density" style="grid-column: span 2"><option value="144" selected>144 (one LED every 6.9 mm)</option><option value="60">60 (one LED every 16.7 mm)</option><option value="30">30 (one LED every 33.3 mm)</option></select></label>
+          <select id="density" style="grid-column: span 2"><option value="332" selected>332 (one LED every 3.0 mm)</option><option value="144">144 (one LED every 6.9 mm)</option><option value="60">60 (one LED every 16.7 mm)</option><option value="30">30 (one LED every 33.3 mm)</option></select></label>
         <label class="slider"><span>LED_OFFSET</span><input type="range" id="offset" min="-4" max="4" step="0.5" value="0"><output id="offsetOut">0</output></label>
-        <label class="slider"><span>Key mapping</span>
-          <select id="mapping" style="grid-column: span 2"><option value="even" selected>Even spacing (current code)</option><option value="real">Real key positions (suggested fix)</option></select></label>
         <p class="hint" id="mapHint"></p>
         <div class="row"><button id="calBtn">Calibrate</button><p class="hint">Lights every C red and middle C white.</p></div>
         <p class="msg warn" id="densityMsg" hidden></p>
@@ -174,7 +172,7 @@
 // =====================================================================
 // Firmware settings (same names as KeyGlow_v2.ino)
 // =====================================================================
-const CFG = { LEDS_PER_METER: 144, NUM_LEDS: 180, KEY_PITCH_MM: 165 / 12, LOWEST_NOTE: 21,
+const CFG = { LEDS_PER_METER: 332, NUM_LEDS: 410, LOWEST_NOTE: 21, BLACK_KEY_MM: 11, KEY_GAP_MM: 1.5,
               LED_OFFSET: 0, GAP_FRACTION: 0.15, COUNT_IN_BEATS: 4, MAX_STEPS: 2500, MAX_POLY: 8 };
 const WHITE_MM = 165 / 7, BLACK_MM = 13.7, WHITE_LEN = 125, BLACK_LEN = 80;
 const STRIP_TOP = 6, STRIP_H = 12, KEYS_TOP = 26, PAD = 6;
@@ -219,27 +217,50 @@ const millis = () => performance.now();
 const stepMs = i => fw.steps[i].ms / fw.tempoScale;
 const beatMs = () => 60000 / (fw.bpm * fw.tempoScale);
 
-// Where key p's centre really is, in mm from C-1 (white keys 165/7 mm wide, black keys on the boundary)
-function keyPosMM(p) { return (whiteIndex(p) + (isBlack(p) ? 1 : 0.5)) * WHITE_MM; }
-let realMapping = false;   // false = even spacing, as in the current firmware
-function ledForNote(p) {
-  if (!p || p < CFG.LOWEST_NOTE) return -1;
-  const mm = realMapping ? keyPosMM(p) - keyPosMM(CFG.LOWEST_NOTE) : (p - CFG.LOWEST_NOTE) * CFG.KEY_PITCH_MM;
-  const i = Math.round(CFG.LED_OFFSET + mm * CFG.LEDS_PER_METER / 1000);
-  return (i < 0 || i >= CFG.NUM_LEDS) ? -1 : i;
+// ---- which LEDs belong to which key (same as computeKeyLeds() in the firmware)
+// Black keys split C-E into 5 equal parts and F-B into 7, so they sit off-centre
+function blackCentreMM(p) {
+  const ce = 3 * WHITE_MM / 5, fb = 4 * WHITE_MM / 7;
+  return ({ 1: 1.5 * ce, 3: 3.5 * ce, 6: 3 * WHITE_MM + 1.5 * fb, 8: 3 * WHITE_MM + 3.5 * fb, 10: 3 * WHITE_MM + 5.5 * fb })[p % 12];
 }
+const whiteLeftMM = p => whiteIndex(p) * WHITE_MM;                     // from C-1's left edge
+const keyCentreAbsMM = p => isBlack(p) ? Math.floor(p / 12) * 7 * WHITE_MM + blackCentreMM(p) : whiteLeftMM(p) + WHITE_MM / 2;
+// The lit part of key p: white keys between their black neighbours, black keys where they sit
+function keySpanMM(p) {
+  let a, b;
+  if (isBlack(p)) { const c = keyCentreAbsMM(p); a = c - CFG.BLACK_KEY_MM / 2; b = c + CFG.BLACK_KEY_MM / 2; }
+  else {
+    a = whiteLeftMM(p); b = a + WHITE_MM;
+    if (p > 21 && isBlack(p - 1)) a = Math.max(a, keyCentreAbsMM(p - 1) + CFG.BLACK_KEY_MM / 2);
+    if (p < 108 && isBlack(p + 1)) b = Math.min(b, keyCentreAbsMM(p + 1) - CFG.BLACK_KEY_MM / 2);
+  }
+  return [a + CFG.KEY_GAP_MM / 2, b - CFG.KEY_GAP_MM / 2];
+}
+let keyLeds = [];                       // keyLeds[p] = [first, last] or null
+function computeKeyLeds() {
+  const origin = whiteLeftMM(CFG.LOWEST_NOTE), pitch = 1000 / CFG.LEDS_PER_METER;
+  keyLeds = [];
+  for (let p = 21; p <= 108; p++) {
+    let [a, b] = keySpanMM(p); a -= origin; b -= origin;
+    let first = Math.ceil(a / pitch - 0.5 + CFG.LED_OFFSET), last = Math.floor(b / pitch - 0.5 + CFG.LED_OFFSET);
+    if (first > last) first = last = Math.round((a + b) / 2 / pitch - 0.5 + CFG.LED_OFFSET);   // sparse strip: nearest LED
+    if (last < 0 || first >= CFG.NUM_LEDS) continue;
+    keyLeds[p] = [Math.max(first, 0), Math.min(last, CFG.NUM_LEDS - 1)];
+  }
+}
+const onStrip = p => !!keyLeds[p];
 const strikes = i => fw.steps[i].keys.some(k => !(k & HELD));
 function nextPlayable(from) { for (let i = from; i < fw.steps.length; i++) if (strikes(i)) return i; return -1; }
 function heldIntoNext(i, p) { const s = fw.steps[i + 1]; return !!s && s.keys.some(k => (k & HELD) && (k & 127) === p); }
-function lowestCovered()  { for (let p = 1; p < 128; p++) if (ledForNote(p) >= 0) return p; return 0; }
-function highestCovered() { for (let p = 108; p > 0; p--) if (ledForNote(p) >= 0) return p; return 0; }   // 108 = C8
+function lowestCovered()  { for (let p = 1; p < 128; p++) if (onStrip(p)) return p; return 0; }
+function highestCovered() { for (let p = 108; p > 0; p--) if (onStrip(p)) return p; return 0; }   // 108 = C8
 
 function computeRange() {
   const ps = fw.steps.flatMap(s => s.keys.map(k => k & 127));
   fw.lo = ps.length ? Math.min(...ps) : 60; fw.hi = ps.length ? Math.max(...ps) : 72;
 }
 function checkRange() {
-  const outside = fw.steps.reduce((a, s) => a + s.keys.filter(k => !(k & HELD) && ledForNote(k & 127) < 0).length, 0);
+  const outside = fw.steps.reduce((a, s) => a + s.keys.filter(k => !(k & HELD) && !onStrip(k & 127)).length, 0);
   if (outside) log(`  Warning: ${outside} notes are outside the LED strip and won't light`);
 }
 function flashLeds(count, color, ms) {          // firmware blocks here; the simulator shows it for the same time
@@ -358,7 +379,7 @@ function render(t) {
     if (t < fw.flash.until) { fw.flash.draw(leds, t); return leds; }
     fw.flash = null;
   }
-  const light = (p, c) => { const i = ledForNote(p); if (i >= 0) leds.set(i, c); };
+  const light = (p, c) => { const r = keyLeds[p]; if (r) for (let i = r[0]; i <= r[1]; i++) leds.set(i, c); };
   const lightStep = (i, inGap) => {
     for (const k of fw.steps[i].keys) {
       const p = k & 127;
@@ -415,11 +436,10 @@ const ctx = canvas.getContext('2d');
 let view = { start: 48, end: 84 };
 
 function keyCenterMM(p) {                 // physical centre of key p, relative to the view's first white key
-  const rel = whiteIndex(p) - whiteIndex(view.start);
-  return PAD + (isBlack(p) ? (rel + 1) * WHITE_MM : (rel + 0.5) * WHITE_MM);
+  return PAD + keyCentreAbsMM(p) - whiteLeftMM(view.start);
 }
-function ledXMM(i) {                      // physical position of LED i (LED 0 sits over LOWEST_NOTE when LED_OFFSET = 0)
-  return keyCenterMM(CFG.LOWEST_NOTE) + (i - CFG.LED_OFFSET) * 1000 / CFG.LEDS_PER_METER;
+function ledXMM(i) {                      // LED i's centre: the strip starts at the left edge of LOWEST_NOTE
+  return PAD + whiteLeftMM(CFG.LOWEST_NOTE) - whiteLeftMM(view.start) + (i + 0.5 - CFG.LED_OFFSET) * 1000 / CFG.LEDS_PER_METER;
 }
 let zoomed = null;          // null = automatic: whole piano on wide screens, zoom to the song on phones
 function updateView() {
@@ -481,8 +501,9 @@ function draw(leds) {
   for (const [i, c] of leds) {
     const x = ledXMM(i);
     if (x < -20 || x > wmm + 20) continue;
+    const k = Math.min(1, 7 / (1000 / CFG.LEDS_PER_METER) / 2.2);      // dense strips: less glow per LED
     const g = ctx.createRadialGradient(x, KEYS_TOP, 0, x, KEYS_TOP, 34);
-    g.addColorStop(0, hexA(c, 0.55)); g.addColorStop(0.45, hexA(c, 0.16)); g.addColorStop(1, hexA(c, 0));
+    g.addColorStop(0, hexA(c, 0.55 * (1 - k * 0.6))); g.addColorStop(0.45, hexA(c, 0.16 * (1 - k * 0.6))); g.addColorStop(1, hexA(c, 0));
     ctx.fillStyle = g; ctx.fillRect(x - 36, KEYS_TOP, 72, 40);
   }
   ctx.restore();
@@ -491,7 +512,7 @@ function draw(leds) {
   const stripX0 = ledXMM(0) - 4, stripX1 = ledXMM(CFG.NUM_LEDS - 1) + 4;
   ctx.fillStyle = '#1a181e';
   ctx.fillRect(Math.max(0, stripX0), STRIP_TOP, Math.min(wmm, stripX1) - Math.max(0, stripX0), STRIP_H);
-  const led = 5;
+  const led = Math.min(5, 0.8 * 1000 / CFG.LEDS_PER_METER);
   for (let i = 0; i < CFG.NUM_LEDS; i++) {
     const x = ledXMM(i);
     if (x < -led || x > wmm + led) continue;
@@ -661,23 +682,19 @@ addEventListener('keyup', e => { if (e.code === 'Space') bootUp(); });
 // Hardware settings
 function applyHardware() {
   CFG.LEDS_PER_METER = +$('density').value;
-  CFG.NUM_LEDS = Math.round(1.25 * CFG.LEDS_PER_METER);   // a 1.25 m strip: all 88 keys
+  CFG.NUM_LEDS = Math.ceil(1.235 * CFG.LEDS_PER_METER);   // just over 1.23 m: all 88 keys
   CFG.LED_OFFSET = +$('offset').value;
-  realMapping = $('mapping').value === 'real';
-  // Worst distance between a lit LED and the centre of its key, C4 to B5
-  let worst = 0, worstKey = '';
-  for (let p = 60; p < 84; p++) {
-    const i = ledForNote(p);
-    if (i < 0) continue;
-    const ledMM = keyPosMM(CFG.LOWEST_NOTE) + (i - CFG.LED_OFFSET) * 1000 / CFG.LEDS_PER_METER;
-    const err = Math.abs(ledMM - keyPosMM(p));
-    if (err > worst) { worst = err; worstKey = noteName(p); }
+  computeKeyLeds();
+  // How many LEDs each key gets, and which neighbours end up sharing one
+  const count = p => keyLeds[p] ? keyLeds[p][1] - keyLeds[p][0] + 1 : 0;
+  const w = [], bl = [], shared = [];
+  for (let p = 22; p < 108; p++) {
+    (isBlack(p) ? bl : w).push(count(p));
+    if (keyLeds[p] && keyLeds[p + 1] && keyLeds[p + 1][0] <= keyLeds[p][1]) shared.push(noteName(p) + '/' + noteName(p + 1));
   }
-  $('mapHint').textContent = `Furthest an LED sits from the centre of its key: ${worst.toFixed(1)} mm (${worstKey}).`;
+  const range = a => Math.min(...a) === Math.max(...a) ? (a[0] === 1 ? '1 LED' : a[0] + ' LEDs') : `${Math.min(...a)}–${Math.max(...a)} LEDs`;
+  $('mapHint').textContent = `${CFG.NUM_LEDS} LEDs for 88 keys. Each white key lights ${range(w)}, each black key ${range(bl)}.`;
   $('offsetOut').textContent = CFG.LED_OFFSET;
-  // Warn when two keys share one LED
-  const shared = [];
-  for (let p = 48; p < 84; p++) if (ledForNote(p) >= 0 && ledForNote(p) === ledForNote(p + 1)) shared.push(noteName(p) + '/' + noteName(p + 1));
   const m = $('densityMsg');
   m.hidden = !shared.length;
   m.textContent = shared.length ? `At ${CFG.LEDS_PER_METER} LEDs/m some neighbouring keys share an LED (for example ${shared.slice(0, 3).join(', ')}), so the student can't tell them apart.` : '';
@@ -685,7 +702,6 @@ function applyHardware() {
 }
 $('density').onchange = () => { applyHardware(); log(`LEDS_PER_METER = ${CFG.LEDS_PER_METER}, NUM_LEDS = ${CFG.NUM_LEDS}`); checkRange(); };
 $('offset').oninput = applyHardware;
-$('mapping').onchange = () => { applyHardware(); log(`Key mapping: ${realMapping ? 'real key positions' : 'even spacing'}`); };
 
 // =====================================================================
 // Piano MIDI upload: same reader as the web app in webpage.h
