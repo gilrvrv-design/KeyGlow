@@ -113,17 +113,17 @@ const char PAGE[] = R"KG(<!doctype html>
                         <span><i class="dot" style="background:var(--next)"></i>Next</span></div>
     <div class="controls">
       <button id="playBtn" class="primary">Play</button>
-      <button id="nextBtn">Next</button>
+      <button id="nextBtn">Skip</button>
       <button id="stopBtn">Stop</button>
     </div>
     <div class="row">
+      <span class="label">Wait for me</span>
       <div class="seg" id="modeSeg">
-        <button data-mode="auto">Auto</button>
-        <button data-mode="step">Step</button>
-        <button data-mode="listen">Listen</button>
+        <button data-mode="auto">Off</button>
+        <button data-mode="listen">On</button>
       </div>
-      <span class="hint" id="modeHint">Plays at the set tempo.</span>
     </div>
+    <p class="hint" id="modeHint">Plays at the set tempo.</p>
     <div class="micbox">
       <div class="row" style="justify-content:space-between;margin-top:0">
         <span class="label">Microphone</span><span class="hint" id="micHeard" style="margin:0">Hearing: –</span>
@@ -278,8 +278,9 @@ function showStatus(s) {
   $('nextBtn').disabled = !(s.state === 'playing' || s.state === 'paused');
 
   document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === s.mode));
-  $('modeHint').textContent = s.mode === 'listen' ? 'Play the lit key on the piano. KeyGlow moves on when it hears it.'
-                             : s.mode === 'step' ? 'Waits for you. Tap Next.' : 'Plays at the set tempo.';
+  $('modeHint').textContent = s.mode === 'listen'
+    ? 'On: play the lit key on the piano and KeyGlow moves on when it hears it. Skip jumps past a note.'
+    : 'Off: plays at the set tempo without waiting for you.';
   showMic(s.mic);
 
   if (!draggingTempo) { $('tempo').value = s.tempo; $('tempoOut').textContent = s.tempo + '%'; }

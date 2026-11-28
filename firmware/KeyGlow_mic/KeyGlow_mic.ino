@@ -1,8 +1,8 @@
 /*
   KeyGlow Mic — prototype with LISTEN mode (separate from KeyGlow v2)
 
-  LISTEN mode lights the next key(s), then waits until the microphone hears that
-  note played on the piano before moving on. See mic.h for how notes are recognised.
+  "Wait for me" ON lights the next key(s), then waits until the microphone hears
+  that note played on the piano before moving on. OFF plays at the set tempo. See mic.h for how notes are recognised.
   Everything else works like KeyGlow v2. Serial Monitor: 'd' shows what the mic hears.
 
   Based on KeyGlow v2 — LED piano teaching attachment (ESP32 + WS2812B + Wi-Fi web app)
@@ -413,12 +413,13 @@ void setMode(bool step) {
   Serial.printf("Mode: %s\n", stepMode ? "STEP" : "AUTO");
 }
 
-const char* modeName() { return listenMode ? "listen" : stepMode ? "step" : "auto"; }
+const char* modeName() { return listenMode ? "listen" : "auto"; }
 
+// "Wait for me": on = "listen" (wait until the mic hears the key), off = "auto" (play at tempo)
 void setModeByName(const String& v) {
-  listenMode = (v == "listen");
-  setMode(v == "step" || v == "listen");
-  Serial.printf("Mode: %s\n", modeName());
+  listenMode = (v == "listen" || v == "on");
+  setMode(listenMode);
+  Serial.printf("Wait for me: %s\n", listenMode ? "ON" : "OFF");
 }
 
 void setTempo(float scale) {
@@ -830,7 +831,7 @@ void printHelp() {
     "  n    next step        m  AUTO / STEP mode\n"
     "  +    faster           -  slower           l  list songs\n"
     "  c    calibrate        w  Wi-Fi address      h  help\n"
-    "  m    AUTO / STEP / LISTEN   d  show what the microphone hears\n"
+    "  m    wait for me on/off  d  show what the microphone hears\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
@@ -849,7 +850,7 @@ void handleSerial() {
       case 'p': togglePause(); break;
       case 's': stopSong(); Serial.println("Stopped"); break;
       case 'n': nextStep(); break;
-      case 'm': setModeByName(listenMode ? "auto" : stepMode ? "listen" : "step"); break;
+      case 'm': setModeByName(listenMode ? "auto" : "listen"); break;
       case 'd': micDebug = !micDebug; Serial.printf("Mic debug %s\n", micDebug ? "on" : "off"); break;
       case '+': setTempo(tempoScale * 1.1f); break;
       case '-': setTempo(tempoScale / 1.1f); break;
