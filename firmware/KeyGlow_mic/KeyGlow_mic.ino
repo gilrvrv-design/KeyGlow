@@ -96,8 +96,7 @@ WebServer server(80);
 DNSServer dns;            // makes phones open the setup page when they join the hotspot
 Preferences prefs;        // remembers your Wi-Fi in the ESP32's flash
 
-const uint32_t COLOR_RIGHT = Adafruit_NeoPixel::Color(0, 255, 40);    // right hand: play now
-const uint32_t COLOR_LEFT  = Adafruit_NeoPixel::Color(255, 100, 0);   // left hand: play now
+const uint32_t COLOR_PLAY  = Adafruit_NeoPixel::Color(0, 255, 40);    // play this key (both hands)
 const uint32_t COLOR_NEXT  = Adafruit_NeoPixel::Color(0, 0, 60);      // coming up next
 const uint32_t COLOR_C     = Adafruit_NeoPixel::Color(255, 0, 0);
 const uint32_t COLOR_MIDC  = Adafruit_NeoPixel::Color(255, 255, 255);
@@ -122,6 +121,7 @@ enum State { IDLE, COUNT_IN, PLAYING, PAUSED, CALIBRATE };
 const char* STATE_NAMES[] = { "idle", "countin", "playing", "paused", "calibrate" };
 State state = IDLE;
 
+bool          showNext      = true;      // dim blue preview of the next key(s)
 bool          stepMode      = false;     // STEP and LISTEN both wait at each step
 bool          listenMode    = false;     // LISTEN: the microphone moves on, not a button
 bool          micDebug      = false;     // Serial Monitor 'd': print what the mic hears
@@ -362,7 +362,7 @@ void startSong() {
 void finishSong() {
   Serial.println("Song complete — well done!");
   for (int k = 0; k < 3; k++) {
-    strip.fill(COLOR_RIGHT); strip.show(); delay(150);
+    strip.fill(COLOR_PLAY); strip.show(); delay(150);
     strip.clear();           strip.show(); delay(150);
   }
   stopSong();
@@ -414,6 +414,7 @@ void togglePause() {
 void setMode(bool step) {
   if (step == stepMode) return;
   stepMode = step;
+  showNext = !step;          // preview on when KeyGlow plays by itself, off when it waits for you
   if (state == COUNT_IN && step) {
     int f = nextPlayable(0);
     stepIdx = f < 0 ? 0 : f;
@@ -477,7 +478,7 @@ void lightStep(uint16_t i, bool inGap) {
   for (uint8_t k = 0; k < s.n; k++) {
     uint8_t p = pitchOf(s.keys[k]);
     if (inGap && !heldIntoNext(i, p)) continue;   // about to be released: go dark so a repeat is visible
-    lightNote(p, (s.keys[k] & LEFT) ? COLOR_LEFT : COLOR_RIGHT);
+    lightNote(p, COLOR_PLAY);
   }
 }
 
@@ -500,7 +501,7 @@ void render() {
     int first = nextPlayable(0);
     if (first >= 0 && (now - stepStartMs) % beat < beat / 2) lightStep(first, false);
   } else if (state == PLAYING || state == PAUSED) {
-    lightNext(nextPlayable(stepIdx + 1));          // drawn first, so current keys win
+    if (showNext) lightNext(nextPlayable(stepIdx + 1));   // drawn first, so current keys win
     bool inGap = state == PLAYING && !stepMode &&
                  (now - stepStartMs) >= stepMs(stepIdx) * (1.0 - GAP_FRACTION);
     lightStep(stepIdx, inGap);
@@ -534,7 +535,8 @@ void sendStatus() {
   j.reserve(300);
   j += "{\"state\":\""; j += STATE_NAMES[state];
   j += "\",\"mode\":\""; j += modeName();
-  j += "\",\"tempo\":"; j += String((int)lroundf(tempoScale * 100));
+  j += "\",\"shownext\":"; j += showNext ? "true" : "false";
+  j += ",\"tempo\":"; j += String((int)lroundf(tempoScale * 100));
   j += ",\"song\":"; j += String(songIdx);
   j += ",\"name\":\""; j += songName;
   j += "\",\"index\":"; j += String(stepIdx);
@@ -585,6 +587,7 @@ void handleCmd() {
   else if (c == "tempo")     setTempo(v.toInt() / 100.0);
   else if (c == "select")    selectSong(v.toInt());
   else if (c == "calibrate") startCalibrate();
+  else if (c == "shownext")  showNext = (v == "1" || v == "on");
   else { server.send(400, "text/plain", "Unknown command"); return; }
   sendStatus();
 }
@@ -852,6 +855,7 @@ void printHelp() {
     "  n    next step        m  AUTO / STEP mode\n"
     "  +    faster           -  slower           l  list songs\n"
     "  c    calibrate        w  Wi-Fi address      h  help\n"
+    "  b    show the next key (dim blue) on/off\n"
     "  m    wait for me on/off  d  show what the microphone hears\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
@@ -869,6 +873,7 @@ void handleSerial() {
     if (c >= '0' && c <= '9') { selectSong(c - '0'); continue; }
     switch (c) {
       case 'p': togglePause(); break;
+      case 'b': showNext = !showNext; Serial.printf("Show next key: %s\n", showNext ? "ON" : "OFF"); break;
       case 's': stopSong(); Serial.println("Stopped"); break;
       case 'n': nextStep(); break;
       case 'm': setModeByName(listenMode ? "auto" : "listen"); break;

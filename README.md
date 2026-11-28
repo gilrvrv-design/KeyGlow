@@ -1,7 +1,7 @@
 # KeyGlow
 
-An LED attachment that teaches piano. A WS2812B LED strip sits above all 88 keys and lights the key to play next:
-**green** for the right hand, **orange** for the left hand, and **dim blue** for the key coming after.
+An LED attachment that teaches piano. A WS2812B LED strip sits above the keys and lights the key to play in **green** (both hands use the same colour).
+**Show next key** adds a **dim blue** preview of the key coming after; it is on by default when KeyGlow plays at its own tempo and off when it waits for you, and can be switched either way on the page (Serial Monitor: `b`).
 An ESP32 runs the strip and serves a web app over its own Wi-Fi, so a phone or tablet on the piano stand can pick songs, upload MIDI files and change the tempo.
 
 STEM design capstone project.

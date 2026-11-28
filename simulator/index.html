@@ -16,6 +16,7 @@
     --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { background: var(--bg); color: var(--text); font: 15px/1.5 var(--font-body); }
   .wrap { max-width: 1120px; margin: 0 auto; padding-block: 22px 48px;
           padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
@@ -94,9 +95,8 @@
   <section class="card stage" aria-label="Piano and LED strip">
     <canvas id="piano" height="200" aria-label="Piano keyboard with an LED strip above it"></canvas>
     <div class="readout">
-      <span class="chip"><i style="background:var(--now)"></i><small>Right</small><b id="rightNote">–</b></span>
-      <span class="chip"><i style="background:var(--left)"></i><small>Left</small><b id="leftNote">–</b></span>
-      <span class="chip"><i style="background:var(--next)"></i><small>Next</small><b id="nextNote">–</b></span>
+      <span class="chip"><i style="background:var(--now)"></i><small>Play</small><b id="rightNote">–</b></span>
+      <span class="chip" id="nextChip"><i style="background:var(--next)"></i><small>Next</small><b id="nextNote">–</b></span>
       <span id="statePill" class="pill">Ready</span>
       <span class="songline" id="songLine"></span>
       <div class="seg" id="viewSeg"><button data-view="whole">Whole piano</button><button data-view="zoom">Zoom</button></div>
@@ -117,6 +117,10 @@
           <div class="seg" id="modeSeg"><button data-mode="auto">Auto</button><button data-mode="step">Step</button></div>
           <p class="hint" id="modeHint">Plays at the set tempo.</p>
         </div>
+        <div class="row">
+          <span class="label">Show next key</span>
+          <div class="seg" id="nextSeg"><button data-next="0">Off</button><button data-next="1">On</button></div>
+        </div>
         <label class="slider"><span>Tempo</span><input type="range" id="tempo" min="30" max="200" step="5" value="100"><output id="tempoOut">100%</output></label>
         <div class="row">
           <button id="soundBtn" aria-pressed="true">Sound: on</button>
@@ -135,7 +139,7 @@
 
       <section class="card">
         <h2>Try a piano MIDI file</h2>
-        <p class="hint" style="margin-bottom:10px">Every note of both hands is kept: right hand green, left hand orange.</p>
+        <p class="hint" style="margin-bottom:10px">Every note of both hands is kept, all lit in green.</p>
         <button id="sampleBtn" style="width:100%;margin-bottom:8px">Use a sample: Bach, Prelude in C (opening)</button>
         <label class="file"><input type="file" id="file" accept=".mid,.midi,audio/midi,audio/x-midi"><span id="fileLabel">Choose a .mid file</span></label>
         <div id="midiPanel" class="stack" hidden>
@@ -210,8 +214,8 @@ function log(text) {
 // Firmware port: same state machine and timing as KeyGlow_v2.ino
 // A song is a list of steps {ms, keys[]}; key = pitch + 128 if held + 256 if left hand
 // =====================================================================
-const HELD = 128, LEFT = 256, COLOR_LEFT = '#ff7a00';
-const fw = { state: 'idle', stepMode: false, steps: [], name: '', bpm: 100, songIdx: 0, lo: 60, hi: 72,
+const HELD = 128, LEFT = 256;
+const fw = { state: 'idle', stepMode: false, showNext: true, steps: [], name: '', bpm: 100, songIdx: 0, lo: 60, hi: 72,
              stepIdx: 0, stepStartMs: 0, pausedElapsed: 0, tempoScale: 1, flash: null };
 const millis = () => performance.now();
 const stepMs = i => fw.steps[i].ms / fw.tempoScale;
@@ -331,6 +335,7 @@ function togglePause() {
 function setMode(step) {
   if (step === fw.stepMode) return;
   fw.stepMode = step;
+  fw.showNext = !step;           // preview on when KeyGlow plays by itself, off when it waits for you
   if (fw.state === 'countin' && step) {
     const f = nextPlayable(0); fw.stepIdx = f < 0 ? 0 : f; fw.state = 'playing';
   } else if (fw.state === 'playing' || fw.state === 'paused') {
@@ -384,7 +389,7 @@ function render(t) {
     for (const k of fw.steps[i].keys) {
       const p = k & 127;
       if (inGap && !heldIntoNext(i, p)) continue;
-      light(p, k & LEFT ? COLOR_LEFT : COLOR_NOW);
+      light(p, COLOR_NOW);                       // one colour for both hands
     }
   };
   if (fw.state === 'calibrate') {
@@ -394,7 +399,7 @@ function render(t) {
     if (first >= 0 && (t - fw.stepStartMs) % beat < beat / 2) lightStep(first, false);
   } else if (fw.state === 'playing' || fw.state === 'paused') {
     const nxt = nextPlayable(fw.stepIdx + 1);
-    if (nxt >= 0) for (const k of fw.steps[nxt].keys) if (!(k & HELD)) light(k & 127, COLOR_NEXT);
+    if (fw.showNext && nxt >= 0) for (const k of fw.steps[nxt].keys) if (!(k & HELD)) light(k & 127, COLOR_NEXT);
     const inGap = fw.state === 'playing' && !fw.stepMode && (t - fw.stepStartMs) >= stepMs(fw.stepIdx) * (1 - CFG.GAP_FRACTION);
     lightStep(fw.stepIdx, inGap);
   }
@@ -568,12 +573,13 @@ const names = keys => keys.length ? keys.map(k => noteName(k & 127)).join(' ') :
 
 function updateUI() {
   const { cur, nxt } = statusNotes();
-  const key = [fw.state, fw.stepMode, fw.stepIdx, fw.songIdx, fw.name, Math.round(fw.tempoScale * 100), cur.join(), nxt.join()].join('|');
+  const key = [fw.state, fw.stepMode, fw.showNext, fw.stepIdx, fw.songIdx, fw.name, Math.round(fw.tempoScale * 100), cur.join(), nxt.join()].join('|');
   if (key === uiKey) return;
   uiKey = key;
-  $('rightNote').textContent = names(cur.filter(k => !(k & LEFT)));
-  $('leftNote').textContent = names(cur.filter(k => k & LEFT));
+  $('rightNote').textContent = names(cur);
   $('nextNote').textContent = names(nxt);
+  $('nextChip').hidden = !fw.showNext;
+  document.querySelectorAll('#nextSeg button').forEach(b => b.classList.toggle('active', (b.dataset.next === '1') === fw.showNext));
   const pill = $('statePill');
   pill.textContent = STATE_TEXT[fw.state]; pill.className = 'pill ' + fw.state;
   const active = fw.state === 'playing' || fw.state === 'paused';
@@ -651,6 +657,7 @@ $('stopBtn').onclick = () => { stopSong(); log('Stopped'); };
 $('nextBtn').onclick = () => nextStep();
 $('calBtn').onclick = () => startCalibrate();
 document.querySelectorAll('#modeSeg button').forEach(b => b.onclick = () => setMode(b.dataset.mode === 'step'));
+document.querySelectorAll('#nextSeg button').forEach(b => b.onclick = () => { fw.showNext = b.dataset.next === '1'; log(`Show next key: ${fw.showNext ? 'ON' : 'OFF'}`); });
 $('tempo').oninput = e => { $('tempoOut').textContent = e.target.value + '%'; };
 $('tempo').onchange = e => setTempo(e.target.value / 100);
 $('soundBtn').onclick = () => {

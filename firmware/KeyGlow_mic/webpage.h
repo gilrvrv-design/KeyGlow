@@ -42,7 +42,7 @@ const char PAGE[] = R"KG(<!doctype html>
   .kbd .w { fill: #f4f4f6; stroke: #1b1b20; stroke-width: 1; }
   .kbd .b { fill: #1d1d22; stroke: #000; stroke-width: 1; }
   .kbd .now  { fill: var(--now); }
-  .kbd .left { fill: var(--left); }
+  .kbd .left { fill: var(--now); }
   .kbd .next { fill: var(--next); }
   .kbd text { font-size: 8px; fill: #7b7b88; text-anchor: middle; pointer-events: none; }
   .micbox { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #1c1c22; }
@@ -108,9 +108,8 @@ const char PAGE[] = R"KG(<!doctype html>
     <div id="stateLine">Ready</div>
     <div class="progress"><div id="bar"></div></div>
     <div id="kbd" class="kbd"></div>
-    <div class="legend"><span><i class="dot" style="background:var(--now)"></i>Right hand</span>
-                        <span><i class="dot" style="background:var(--left)"></i>Left hand</span>
-                        <span><i class="dot" style="background:var(--next)"></i>Next</span></div>
+    <div class="legend"><span><i class="dot" style="background:var(--now)"></i>Play this</span>
+                        <span id="legendNext"><i class="dot" style="background:var(--next)"></i>Next</span></div>
     <div class="controls">
       <button id="playBtn" class="primary">Play</button>
       <button id="nextBtn">Skip</button>
@@ -124,6 +123,10 @@ const char PAGE[] = R"KG(<!doctype html>
       </div>
     </div>
     <p class="hint" id="modeHint">Plays at the set tempo.</p>
+    <div class="row">
+      <span class="label">Show next key</span>
+      <div class="seg" id="nextSeg"><button data-next="0">Off</button><button data-next="1">On</button></div>
+    </div>
     <div class="micbox">
       <div class="row" style="justify-content:space-between;margin-top:0">
         <span class="label">Microphone</span><span class="hint" id="micHeard" style="margin:0">Hearing: –</span>
@@ -289,7 +292,9 @@ function showStatus(s) {
   drawKeyboard(s.lo, s.hi);
   const right = new Set(), left = new Set(), next = new Set();
   for (const v of s.cur || []) ((v & 256) ? left : right).add(v & 127);
-  for (const v of s.next || []) next.add(v & 127);
+  if (s.shownext) for (const v of s.next || []) next.add(v & 127);
+  $('legendNext').hidden = !s.shownext;
+  document.querySelectorAll('#nextSeg button').forEach(b => b.classList.toggle('active', (b.dataset.next === '1') === !!s.shownext));
   document.querySelectorAll('#kbd rect').forEach(r => {
     const p = +r.dataset.p;
     r.classList.toggle('now', right.has(p));
@@ -348,6 +353,7 @@ $('stopBtn').onclick = () => cmd('stop');
 $('nextBtn').onclick = () => cmd('next');
 $('calBtn').onclick  = () => cmd('calibrate');
 document.querySelectorAll('#modeSeg button').forEach(b => b.onclick = () => cmd('mode', b.dataset.mode));
+document.querySelectorAll('#nextSeg button').forEach(b => b.onclick = () => cmd('shownext', b.dataset.next));
 $('tempo').oninput  = e => { draggingTempo = true; $('tempoOut').textContent = e.target.value + '%'; };
 $('tempo').onchange = e => { draggingTempo = false; cmd('tempo', e.target.value); };
 
@@ -637,7 +643,7 @@ function drawRoll(steps) {
   let t = 0;
   for (const s of steps) {
     for (const v of s.keys) {
-      g.fillStyle = v & LEFT ? '#ff8a1f' : '#ff3ea5';
+      g.fillStyle = '#ff3ea5';
       const x0 = 8 + t / total * (w - 16), x1 = 8 + (t + s.ms) / total * (w - 16);
       g.fillRect(x0 + (v & HELD ? 0 : 0.5), y(v & 127) - rowH / 2, Math.max(1, x1 - x0 - (v & HELD ? 0.5 : 1)), rowH);
     }
