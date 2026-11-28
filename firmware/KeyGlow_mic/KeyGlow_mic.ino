@@ -109,7 +109,8 @@ const uint32_t COLOR_MIDC  = Adafruit_NeoPixel::Color(255, 255, 255);
 const uint16_t HELD = 128, LEFT = 256;
 struct Step { uint16_t ms; uint8_t n; uint16_t keys[MAX_POLY]; };
 
-Step     steps[MAX_STEPS];
+Step*    steps = nullptr;      // MAX_STEPS steps, reserved in setup() from the general memory
+                               // (about 50 KB: too big for the ESP32's fixed space for variables)
 uint16_t stepCount = 0;
 char     songName[41] = "";
 uint16_t songBpm = 100;
@@ -936,6 +937,8 @@ void micDebugTick() {
 void setup() {
   Serial.begin(115200);
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+  steps = (Step*)calloc(MAX_STEPS, sizeof(Step));
+  if (!steps) { Serial.println("Not enough memory for songs!"); while (true) delay(1000); }
   computeKeyLeds();
   micBegin();
   strip.begin();
