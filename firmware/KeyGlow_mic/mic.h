@@ -11,6 +11,13 @@
 //     3. it just got louder — a fresh key press, so the fading sound of the
 //        previous E can't count as the next E,
 //     4. the sound is clearly louder than the room's background noise.
+//   Chords need every note. Notes' overtones overlap (G's 2nd overtone is C's 3rd), so
+//   each note is judged only on overtones the other notes don't make. When a note's
+//   whole sound hides inside a lower note's overtones (an octave, octave + fifth or two
+//   octaves above), KeyGlow checks those shared overtones are clearly louder than the
+//   lower note alone makes them. It learns that from your piano each time it hears the
+//   lower note played alone; until then it uses careful defaults, and waits rather than
+//   moving on early.
 //   It knows which note to listen for, so it only has to answer "was it this
 //   note?", which is far more reliable than naming any note it hears.
 
@@ -29,6 +36,11 @@ const float OCTAVE_RATIO  = 10.0;    // note vs. the octave below's own overtone
 const float ODD_RATIO     = 0.1;     // odd overtones vs. even ones (rules out the octave above)
 const float ATTACK_RATIO  = 1.5;     // how much louder the note must get to count as a new press
 const float MIN_SHARE     = 0.06;    // the note's share of all the sound
+const float CHORD_SHARE   = 0.02;    // the same, for one note of a chord (the others share the sound)
+// Chords where one note's sound hides inside another's overtones (octave, octave + fifth,
+// 2 octaves): the shared overtones must be this much louder than the lower note alone makes them.
+const float HIDDEN_VS_LEARNED = 2.0;                    // compared with the note heard alone earlier
+const float HIDDEN_DEFAULT[5] = { 0, 0, 3.5, 0.6, 0.25 }; // if not heard alone yet, by overtone 2, 3, 4
 float micSensitivity = 4.0;          // the sound must be this many times the room noise (lower = more sensitive)
 // ===========================================================================
 
@@ -109,12 +121,98 @@ struct MicListen {
   uint32_t frames = 0;
 };
 
+// ---------------------------------------------------------------- chords
+// Is the h-th overtone of note p also an overtone of another expected note?
+static bool micShared(int p, int h, const uint8_t* t, int n) {
+  float fh = noteFreq(p) * h;
+  for (int j = 0; j < n; j++) {
+    if (t[j] == p) continue;
+    float fq = noteFreq(t[j]);
+    for (int k = 1; k <= 10; k++) if (fabsf(fq * k - fh) < 0.012f * fh) return true;
+  }
+  return false;
+}
+
+// For a lower note q: power of its overtones that are multiples of m (shared with the note
+// m times higher) divided by the power of its other overtones.
+static float micHiddenRatio(const float* x, int q, int m, float* sharedPower = nullptr) {
+  float fq = noteFreq(q), shared = 0, own = 0;
+  for (int k = 1; k <= 8; k++) {
+    if (fq * k > MIC_RATE * 0.45f) break;
+    float P = micPower(x, fq * k);
+    if (k % m == 0) shared += P; else own += P;
+  }
+  if (sharedPower) *sharedPower = shared;
+  return shared / (own + 1e-9f);
+}
+
+struct MicEvidence { float strength; bool ok; bool hidden; };
+const int HIDDEN_WINDOW = 6;         // hidden pairs are judged in the first frames (~0.4 s) after the press,
+                                     // the same moment the note's natural balance is learned
+
 struct MicAnalyser {
+  float learned[128][5];     // a note's natural overtone balance, learned when heard alone (-1 = not yet)
+  MicAnalyser() { for (int p = 0; p < 128; p++) for (int m = 0; m < 5; m++) learned[p][m] = -1; }
+
+  // The learned balance of note q (or a note up to 3 semitones away), or -1
+  float learnedRatio(int q, int m) {
+    for (int d = 0; d <= 3; d++) {
+      if (q - d >= 0 && learned[q - d][m] > 0) return learned[q - d][m];
+      if (q + d < 128 && learned[q + d][m] > 0) return learned[q + d][m];
+    }
+    return -1;
+  }
+
+  // How strongly target i is present in frame x, and whether it counts as played
+  MicEvidence evidence(const float* x, const MicListen& L, int i, float e) {
+    int p = L.target[i];
+    if (L.nTarget == 1) {
+      NoteFeat f = micFeat(x, p);
+      return { f.on, micLooksLike(f, e, false), false };
+    }
+    // Hidden: p is an octave, octave + fifth or 2 octaves above another expected note q,
+    // so p's sound sits inside q's overtones (p = m x q's pitch)
+    int q = -1, m = 0;
+    for (int j = 0; j < L.nTarget; j++) {
+      int d = p - L.target[j];
+      int mm = d == 12 ? 2 : d == 19 ? 3 : d == 24 ? 4 : 0;
+      if (mm) { q = L.target[j]; m = mm; break; }
+    }
+    if (q >= 0) {
+      float shared;
+      float r = micHiddenRatio(x, q, m, &shared);
+      float base = learnedRatio(q, m);
+      float need = base > 0 ? HIDDEN_VS_LEARNED * base : HIDDEN_DEFAULT[m];
+      return { shared, r > need && shared > CHORD_SHARE * e, true };   // strength = loudness, for the fresh-press check
+    }
+    // Other chords: judge the note only on overtones no other expected note also makes
+    const float semi = 1.0594631f, fp = noteFreq(p);
+    float on = 0, side = 0, odd = 0, even = 0;
+    int used = 0;
+    bool anyOdd = false;
+    for (int h = 1; h <= 5; h++) {
+      if (fp * h > MIC_RATE * 0.45f) break;
+      if (micShared(p, h, L.target, L.nTarget)) continue;
+      float P = micPower(x, fp * h);
+      on += P; used++;
+      side += max(micPower(x, fp * h * semi), micPower(x, fp * h / semi));
+      if (h % 2) { odd += P; anyOdd = true; } else even += P;
+    }
+    if (used > 0) {
+      // odd overtones present (rules out the octave above), unless none of them are this note's alone
+      bool oddOk = !anyOdd || odd > ODD_RATIO * even;
+      return { on, on > CHORD_SHARE * e && on > MATCH_RATIO * side && oddOk, false };
+    }
+    return { 0, false, false };                        // nothing of its own to hear
+  }
+
   float raw[MIC_N], cur[MIC_N], prev[MIC_N];
   float floorE = 0, prevE = 0;
   bool  havePrev = false;
   uint32_t seenGen = 0xFFFFFFFF;
   bool  scanAll = true;      // also work out "heard" for the page (costs more time)
+  int   learnPitch = -1, learnFrames = 0;   // a single note just heard: keep learning it for a few frames
+  int   sinceAttack[MIC_MAX_TARGETS];      // frames since each expected note's fresh press
   int   quiet = 0;           // frames to ignore new presses after the notes change
 
   // Analyse one frame of raw samples against the listening state
@@ -127,10 +225,23 @@ struct MicAnalyser {
     bool loud = e > micSensitivity * floorUse;
     L.level = e / floorUse;
 
+    // A single note was just heard: for the next ~0.3 s, learn this piano's natural balance
+    // of its overtones (the highest value seen), unless a new key is pressed meanwhile
+    if (learnFrames > 0) {
+      if (havePrev && e > ATTACK_RATIO * prevE) learnFrames = 0;
+      else {
+        for (int m = 2; m <= 4; m++) {
+          float r = micHiddenRatio(cur, learnPitch, m);
+          if (r > learned[learnPitch][m]) learned[learnPitch][m] = r;
+        }
+        learnFrames--;
+      }
+    }
+
     if (L.gen != seenGen) {                            // new notes to wait for
       seenGen = L.gen;
       L.matched = 0;
-      for (int i = 0; i < MIC_MAX_TARGETS; i++) L.attack[i] = false;
+      for (int i = 0; i < MIC_MAX_TARGETS; i++) { L.attack[i] = false; sinceAttack[i] = 0; }
       quiet = MIC_N / MIC_HOP;                         // the last press is still inside the next 2 frames
     }
     if (quiet > 0) {                                   // so don't count it again (no one presses twice in 0.13 s)
@@ -140,10 +251,14 @@ struct MicAnalyser {
     }
     for (int i = 0; i < L.nTarget; i++) {
       if (L.matched & (1 << i)) continue;
-      NoteFeat now = micFeat(cur, L.target[i]);
-      float before = havePrev ? micFeat(prev, L.target[i]).on : 0;
-      if (loud && now.on > ATTACK_RATIO * before) L.attack[i] = true;               // a fresh press
-      if (L.attack[i] && loud && micLooksLike(now, e, L.nTarget > 1)) L.matched |= (1 << i);
+      MicEvidence now = evidence(cur, L, i, e);
+      float before = havePrev ? evidence(prev, L, i, prevE).strength : 0;
+      if (loud && now.strength > ATTACK_RATIO * before) { L.attack[i] = true; sinceAttack[i] = 0; }   // a fresh press
+      else if (L.attack[i]) sinceAttack[i]++;
+      if (L.attack[i] && loud && now.ok && (!now.hidden || sinceAttack[i] <= HIDDEN_WINDOW)) {
+        L.matched |= (1 << i);
+        if (L.nTarget == 1) { learnPitch = L.target[i]; learnFrames = 5; }   // heard alone: learn it
+      }
     }
 
     if (!(L.frames & 1)) L.heard = -1;                 // keep last frame's answer on odd frames
