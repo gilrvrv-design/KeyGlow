@@ -85,6 +85,7 @@ const float KEY_GAP_MM   = 1.5;                // dark gap between neighbouring 
 
 const float   GAP_FRACTION   = 0.15;           // keys go dark for the last 15% before they're played again
 const uint8_t COUNT_IN_BEATS = 4;
+const uint16_t REPEAT_BLINK_MS = 200;          // Wait for me: a repeated key goes dark this long after it's heard
 
 #define MAX_STEPS 2500                          // longest song the ESP32 will accept
 #define MAX_POLY  8                             // most keys lit at the same time
@@ -378,11 +379,29 @@ void advance() {
   }
 }
 
+// Keys to switch off briefly because the next step plays them again (Wait for me)
+uint8_t repeatKeys[MAX_POLY], repeatN = 0;
+unsigned long repeatBlinkAt = 0;
+
 void nextStep() {
   if (state != PLAYING && state != PAUSED) return;
+  uint8_t before[MAX_POLY], nb = 0;               // keys played in the step we're leaving
+  for (uint8_t k = 0; k < steps[stepIdx].n; k++)
+    if (!(steps[stepIdx].keys[k] & HELD)) before[nb++] = pitchOf(steps[stepIdx].keys[k]);
   stepStartMs = millis();
   pausedElapsed = 0;
   advance();
+  // If the new step asks for the same key again, blink it off for a moment so it
+  // doesn't just stay on: then it's clear a new press is needed.
+  repeatN = 0;
+  if (listenMode && state == PLAYING)
+    for (uint8_t k = 0; k < steps[stepIdx].n; k++) {
+      uint16_t key = steps[stepIdx].keys[k];
+      if (key & HELD) continue;
+      for (uint8_t b = 0; b < nb; b++)
+        if (before[b] == pitchOf(key)) { repeatKeys[repeatN++] = pitchOf(key); break; }
+    }
+  repeatBlinkAt = millis();
 }
 
 void togglePause() {
@@ -485,6 +504,8 @@ void render() {
     bool inGap = state == PLAYING && !stepMode &&
                  (now - stepStartMs) >= stepMs(stepIdx) * (1.0 - GAP_FRACTION);
     lightStep(stepIdx, inGap);
+    if (listenMode && now - repeatBlinkAt < REPEAT_BLINK_MS)       // repeated key: a short dark blink
+      for (uint8_t k = 0; k < repeatN; k++) lightNote(repeatKeys[k], 0);
   }
   strip.show();
 }
