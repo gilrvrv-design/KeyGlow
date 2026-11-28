@@ -50,7 +50,7 @@ GND         ───────────> strip GND and ESP32 GND (grounds 
 4. Open `KeyGlow_v1.ino` or `KeyGlow_v2.ino` and upload.
 
 Settings at the top of `KeyGlow_v2.ino`: `LED_PIN` (16), `BRIGHTNESS`, and one of two LED strip blocks:
-the **0.5 m 332/m strip** (starts at C3) is active; there are also blocks for a 60/m test strip and for the full piano. Place the strip so its first LED is at the **left edge** of the `LOWEST_NOTE` key.
+the **1 m, 60 LEDs/m strip** (starts at C2) is active; there are also blocks for the Adafruit 0.5 m 332/m strip (starts at C3) and for the full piano. Place the strip so its first LED is at the **left edge** of the `LOWEST_NOTE` key.
 
 Each key lights a short bar of LEDs behind the part of it you can see at the back of the keyboard: white keys between their black neighbours, black keys where they really sit (slightly off-centre, as on a real piano). On a dense strip that is about 5 LEDs per white key and 3–4 per black key, with a small dark gap between keys. Key sizes are set by `WHITE_KEY_MM`, `BLACK_KEY_MM` and `KEY_GAP_MM`.
 Use the **Calibrate** command (`c` in the Serial Monitor, or the button in the web app) to line the LEDs up with the C keys.

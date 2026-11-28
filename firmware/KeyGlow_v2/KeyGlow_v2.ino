@@ -53,14 +53,14 @@ const char* HOTSPOT_PASSWORD = "keyglow123";   // at least 8 characters
 // Place the strip so its FIRST LED is at the LEFT EDGE of the LOWEST_NOTE key
 // (LOWEST_NOTE must be a white key), then check with Calibrate.
 //
-// Adafruit NeoPixel 332 LED/m silicone bead, 0.5 m = 166 LEDs: about 3 octaves, C3 to B5.
-#define NUM_LEDS    166
-const float   LEDS_PER_METER = 332.0;
-const uint8_t LOWEST_NOTE    = 48;             // 48 = C3
-// 1 m test strip, 60 LEDs/m: about C2 to C7 (some neighbouring keys share an LED).
-// #define NUM_LEDS    60
-// const float   LEDS_PER_METER = 60.0;
-// const uint8_t LOWEST_NOTE    = 36;         // 36 = C2
+// 1 m strip, 60 LEDs/m (the Amazon strip): about C2 to C7 (some neighbouring keys share an LED).
+#define NUM_LEDS    60
+const float   LEDS_PER_METER = 60.0;
+const uint8_t LOWEST_NOTE    = 36;             // 36 = C2
+// Adafruit NeoPixel 332 LED/m silicone bead, 0.5 m = 165 LEDs: about 3 octaves, C3 to B5.
+// #define NUM_LEDS    165
+// const float   LEDS_PER_METER = 332.0;
+// const uint8_t LOWEST_NOTE    = 48;         // 48 = C3
 // Full piano, all 88 keys (A0-C8), about 1.23 m. At 332 LEDs/m that is about 410 LEDs.
 // #define NUM_LEDS    410
 // const float   LEDS_PER_METER = 332.0;
