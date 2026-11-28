@@ -18,6 +18,14 @@ STEM design capstone project.
 | `simulator/index.html` | Runs the v2 firmware logic in a browser, with a real-size piano and LED strip. Open it in Chrome, Edge or Safari. |
 | `test-files/bach_prelude.mid` | A two-hand piano test file (opening of Bach's Prelude in C) with sustain pedal. |
 
+## KeyGlow Mic (prototype)
+
+`firmware/KeyGlow_mic/` is a separate version that adds **Listen** mode: KeyGlow lights the key, then waits until its **microphone hears that note** on the piano before moving on. It uses the microphone built into the WLED-ESP32 SP805E controller (IO36). KeyGlow v2 is unchanged.
+
+How it recognises a note (`mic.h`): the microphone is read 8000 times a second, and every 64 ms the last 128 ms of sound is checked for the note KeyGlow is waiting for. It counts only if the note's frequency and overtones are much louder than the neighbouring semitones', it isn't the same note in another octave, it just got louder (a fresh key press), and it's louder than the room. Tested on recordings of a real grand piano with room noise: all 35 notes from C3 to B5 recognised, no semitone or octave mistakes, about 0.15 s from key press to moving on.
+
+Upload it the same way as v2 (open `KeyGlow_mic.ino`, same board and Partition Scheme). In the app, choose **Listen**; the microphone panel shows the sound level, the note it hears and what it's waiting for. Phone sound is muted in Listen mode so the microphone doesn't hear the phone. In the Serial Monitor, type `d` to watch what the microphone hears.
+
 ## Hardware
 
 - ESP32 DevKit (a regular ESP32 such as the WROOM-32; in Arduino choose **ESP32 Dev Module**)
