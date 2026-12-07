@@ -10,7 +10,10 @@
 //        frequency, and C5 sounds like part of C4's overtones,
 //     3. it just got louder — a fresh key press, so the fading sound of the
 //        previous E can't count as the next E,
-//     4. the sound is clearly louder than the room's background noise.
+//     4. the sound is clearly louder than the room's background noise, measured as
+//        its typical loudness over the last 3 seconds (so chatter counts as background),
+//     5. it holds steady for ~0.2 s (a voice slides through a pitch; a piano holds it),
+//     6. once KeyGlow knows how loud your piano is, it isn't far quieter than that.
 //   Chords need every note. Notes' overtones overlap (G's 2nd overtone is C's 3rd), so
 //   each note is judged only on overtones the other notes don't make. When a note's
 //   whole sound hides inside a lower note's overtones (an octave, octave + fifth or two
@@ -24,6 +27,7 @@
 #pragma once
 #include <Arduino.h>
 #include <math.h>
+#include <algorithm>
 
 // ============================ MIC SETTINGS =================================
 #define MIC_PIN    36          // MIC (IO36) on the WLED-ESP32 box
@@ -41,7 +45,13 @@ const float CHORD_SHARE   = 0.02;    // the same, for one note of a chord (the o
 // 2 octaves): the shared overtones must be this much louder than the lower note alone makes them.
 const float HIDDEN_VS_LEARNED = 2.0;                    // compared with the note heard alone earlier
 const float HIDDEN_DEFAULT[5] = { 0, 0, 3.5, 0.6, 0.25 }; // if not heard alone yet, by overtone 2, 3, 4
-float micSensitivity = 4.0;          // the sound must be this many times the room noise (lower = more sensitive)
+float micSensitivity = 2.0;          // the sound must be this many times the room noise (lower = more sensitive)
+// Noisy rooms (people talking):
+const int   CONFIRM_FRAMES = 3;      // the note must match in this many frames in a row (~0.2 s): a piano holds
+                                     // one steady pitch, a voice slides through it
+const int   ROOM_FRAMES    = 48;     // the room's noise level = its typical (25th percentile) loudness over ~3 s,
+                                     // so constant chatter counts as background, not as notes
+const float PIANO_FRACTION = 0.1;    // once it knows how loud your piano is, ignore sounds 10x quieter
 // ===========================================================================
 
 #define MIC_MAX_TARGETS 8
@@ -208,6 +218,9 @@ struct MicAnalyser {
 
   float raw[MIC_N], cur[MIC_N], prev[MIC_N];
   float floorE = 0, prevE = 0;
+  float roomHist[ROOM_FRAMES]; int roomN = 0, roomI = 0;  // recent frame loudness, for the room's noise level
+  float pianoLevel = 0; int pianoNotes = 0;                // how loud your piano's notes are at the mic
+  int   okRun[MIC_MAX_TARGETS];                            // frames in a row each note has matched
   bool  havePrev = false;
   uint32_t seenGen = 0xFFFFFFFF;
   bool  scanAll = true;      // also work out "heard" for the page (costs more time)
@@ -218,11 +231,18 @@ struct MicAnalyser {
   // Analyse one frame of raw samples against the listening state
   void frame(MicListen& L) {
     float e = micPrepare(raw, cur);
-    if (floorE <= 0) floorE = e;
-    if (e < floorE) floorE = e;                        // background noise: follow quiet moments down fast,
-    else floorE += (e - floorE) * 0.002f;              // and creep up slowly
+    // The room's noise level: the 25th-percentile loudness of the last ~3 s. In a quiet room
+    // that's the silence; at a party it's the chatter, so talking alone doesn't count as loud.
+    roomHist[roomI] = e; roomI = (roomI + 1) % ROOM_FRAMES; if (roomN < ROOM_FRAMES) roomN++;
+    {
+      float tmp[ROOM_FRAMES];
+      memcpy(tmp, roomHist, roomN * sizeof(float));
+      std::nth_element(tmp, tmp + roomN / 4, tmp + roomN);
+      floorE = tmp[roomN / 4];
+    }
     float floorUse = max(floorE, 1e-3f);
     bool loud = e > micSensitivity * floorUse;
+    if (pianoNotes >= 3 && e < PIANO_FRACTION * pianoLevel) loud = false;   // far quieter than your piano
     L.level = e / floorUse;
 
     // A single note was just heard: for the next ~0.3 s, learn this piano's natural balance
@@ -241,7 +261,7 @@ struct MicAnalyser {
     if (L.gen != seenGen) {                            // new notes to wait for
       seenGen = L.gen;
       L.matched = 0;
-      for (int i = 0; i < MIC_MAX_TARGETS; i++) { L.attack[i] = false; sinceAttack[i] = 0; }
+      for (int i = 0; i < MIC_MAX_TARGETS; i++) { L.attack[i] = false; sinceAttack[i] = 0; okRun[i] = 0; }
       quiet = MIC_N / MIC_HOP;                         // the last press is still inside the next 2 frames
     }
     if (quiet > 0) {                                   // so don't count it again (no one presses twice in 0.13 s)
@@ -255,8 +275,14 @@ struct MicAnalyser {
       float before = havePrev ? evidence(prev, L, i, prevE).strength : 0;
       if (loud && now.strength > ATTACK_RATIO * before) { L.attack[i] = true; sinceAttack[i] = 0; }   // a fresh press
       else if (L.attack[i]) sinceAttack[i]++;
-      if (L.attack[i] && loud && now.ok && (!now.hidden || sinceAttack[i] <= HIDDEN_WINDOW)) {
+      bool okNow = L.attack[i] && loud && now.ok && (!now.hidden || sinceAttack[i] <= HIDDEN_WINDOW + CONFIRM_FRAMES);
+      okRun[i] = okNow ? okRun[i] + 1 : 0;
+      // Single notes (and octave-type chord notes) must hold steady for ~0.2 s, so a passing
+      // voice can't count. Other chord notes count at once: a voice can't match a whole chord.
+      if (okRun[i] >= ((L.nTarget > 1 && !now.hidden) ? 1 : CONFIRM_FRAMES)) {
         L.matched |= (1 << i);
+        pianoLevel = pianoNotes ? pianoLevel * 0.8f + e * 0.2f : e;          // learn how loud the piano is
+        pianoNotes++;
         if (L.nTarget == 1) { learnPitch = L.target[i]; learnFrames = 5; }   // heard alone: learn it
       }
     }
