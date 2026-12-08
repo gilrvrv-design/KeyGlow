@@ -74,6 +74,16 @@ float         LED_OFFSET     = 0.0;            // shift all lights by this many 
 const uint8_t LEDS_WHITE_EDGE   = 4;           // C, E, F, B: a black key on one side only
 const uint8_t LEDS_WHITE_MIDDLE = 3;           // D, G, A: squeezed between two black keys
 const uint8_t LEDS_BLACK        = 2;           // black keys
+
+// Fine-tuning single keys: move a key's lights by this many LEDs (+ = right, - = left).
+// MIDI numbers: C3 = 48, C4 (middle C) = 60, C5 = 72; each step up is the next key.
+// Live: in the Serial Monitor type e.g.  C4 +2  or  D#4 -1  and press Enter.
+//       Type  k  to print the list to paste here, so it stays after a restart.
+struct KeyShift { uint8_t note; int8_t leds; };
+const KeyShift KEY_SHIFTS[] = {
+  { 60, +2 },   // C4: 2 LEDs to the right
+  { 62, -1 },   // D4: 1 LED to the left
+};
 const bool    REVERSE_STRIP  = false;          // true if the strip's input end is at the right
 
 // Piano key sizes. Each key lights the LEDs behind the part of it you can see at the
@@ -169,6 +179,8 @@ void keySpanMM(uint8_t p, float& a, float& b) {
 }
 
 int16_t keyFirst[128], keyLast[128];            // LED range of each key, -1 = not on the strip
+int8_t  keyShift[128];                          // per-key fine-tuning, from KEY_SHIFTS and the Serial Monitor
+bool    keyShiftLoaded = false;
 
 void computeKeyLeds() {
   const float origin = whiteLeftMM(LOWEST_NOTE);  // the strip's first LED starts here
@@ -191,6 +203,12 @@ void computeKeyLeds() {
       first = (int)lroundf(centre - (want - 1) / 2.0f);
       last  = first + want - 1;
     }
+    if (!keyShiftLoaded) {
+      memset(keyShift, 0, sizeof(keyShift));
+      for (const KeyShift& k : KEY_SHIFTS) keyShift[k.note] = k.leds;
+      keyShiftLoaded = true;
+    }
+    first += keyShift[p]; last += keyShift[p];      // this key's fine-tuning
     if (last < 0 || first >= NUM_LEDS) continue;
     first = max(first, 0); last = min(last, NUM_LEDS - 1);
     if (REVERSE_STRIP) { int f = NUM_LEDS - 1 - last; last = NUM_LEDS - 1 - first; first = f; }
@@ -827,6 +845,7 @@ void printHelp() {
     "  c    calibrate        w  Wi-Fi address      h  help\n"
     "  b    show the next key (dim blue) on/off\n"
     "  [ ]  slide all lights left / right by one LED (use with c = calibrate)\n"
+    "  C4 +2  move one key's lights (any key, + right / - left);  k  list the changes\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
@@ -837,12 +856,51 @@ void printSongs() {
   if (songIdx < 0) Serial.printf("  uploaded: %s   <- selected\n", songName);
 }
 
+// ---- fine-tuning single keys from the Serial Monitor, e.g. "C4 +2" or "D#4 -1"
+const char* NOTE_NAMES[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+void printKeyShifts() {
+  Serial.println("Copy these lines into KEY_SHIFTS near the top of the code to keep them:");
+  for (int p = 0; p < 128; p++)
+    if (keyShift[p]) Serial.printf("  { %d, %+d },   // %s%d\n", p, keyShift[p], NOTE_NAMES[p % 12], p / 12 - 1);
+}
+
+void keyShiftCommand(const String& line) {         // "C4 +2", "D#4 -1", "Bb3 1", "E4 0"
+  static const int8_t BASE[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A B C D E F G
+  int i = 0, n = line.length();
+  if (!n || line[0] < 'A' || line[0] > 'G') return;
+  int note = BASE[line[0] - 'A']; i = 1;
+  if (i < n && line[i] == '#') { note++; i++; }
+  else if (i < n && line[i] == 'b') { note--; i++; }
+  if (i >= n || !isdigit(line[i])) { Serial.println("Type a key and a number, e.g.  C4 +2"); return; }
+  int octave = 0;
+  while (i < n && isdigit(line[i])) octave = octave * 10 + (line[i++] - '0');
+  int midi = (octave + 1) * 12 + note;
+  String rest = line.substring(i); rest.trim();
+  if (midi < 21 || midi > 108 || !rest.length()) { Serial.println("Type a key and a number, e.g.  C4 +2"); return; }
+  int leds = rest.toInt();
+  keyShift[midi] = constrain(leds, -20, 20);
+  computeKeyLeds();
+  strip.clear(); lightNote(midi, COLOR_PLAY); strip.show();   // show it straight away
+  Serial.printf("%s%d moved %+d LEDs -> LEDs %d to %d. Type k to list all changes.\n",
+                NOTE_NAMES[midi % 12], octave, keyShift[midi], keyFirst[midi], keyLast[midi]);
+}
+
 void handleSerial() {
+  static String line;
+  static bool inLine = false;
   while (Serial.available()) {
     char c = Serial.read();
+    if (!inLine && c >= 'A' && c <= 'G') { inLine = true; line = ""; }   // a key name starts a fine-tune command
+    if (inLine) {
+      if (c == '\n' || c == '\r') { inLine = false; if (line.length()) keyShiftCommand(line); }
+      else line += c;
+      continue;
+    }
     if (c >= '0' && c <= '9') { selectSong(c - '0'); continue; }
     switch (c) {
       case 'p': togglePause(); break;
+      case 'k': printKeyShifts(); break;
       case 'b': showNext = !showNext; Serial.printf("Show next key: %s\n", showNext ? "ON" : "OFF"); break;
       case '[': case ']':                           // calibrate: slide every key's lights by one LED
         LED_OFFSET += (c == ']') ? 1.0f : -1.0f;
