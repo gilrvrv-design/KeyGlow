@@ -67,7 +67,13 @@ const uint8_t LOWEST_NOTE    = 48;             // 48 = C3
 // const float   LEDS_PER_METER = 332.0;
 // const uint8_t LOWEST_NOTE    = 21;         // 21 = A0, the lowest piano key
 
-const float   LED_OFFSET     = 0.0;            // shift all lights by this many LEDs (can be 0.5 etc.)
+float         LED_OFFSET     = 0.0;            // shift all lights by this many LEDs (can be 0.5 etc.)
+                                               // Serial Monitor [ and ] move it live by 1 LED, to calibrate
+
+// How many LEDs light for each kind of key (0 = light every LED behind the key)
+const uint8_t LEDS_WHITE_EDGE   = 4;           // C, E, F, B: a black key on one side only
+const uint8_t LEDS_WHITE_MIDDLE = 3;           // D, G, A: squeezed between two black keys
+const uint8_t LEDS_BLACK        = 2;           // black keys
 const bool    REVERSE_STRIP  = false;          // true if the strip's input end is at the right
 
 // Piano key sizes. Each key lights the LEDs behind the part of it you can see at the
@@ -176,6 +182,15 @@ void computeKeyLeds() {
     int first = (int)ceilf(a / pitch - 0.5 + LED_OFFSET);
     int last  = (int)floorf(b / pitch - 0.5 + LED_OFFSET);
     if (first > last) first = last = (int)lroundf((a + b) / 2 / pitch - 0.5 + LED_OFFSET);   // sparse strip: nearest LED
+    // A set number of LEDs, centred on the lit part of the key
+    uint8_t n = p % 12;
+    uint8_t want = isBlackKey(p) ? LEDS_BLACK
+                 : (n == 2 || n == 7 || n == 9) ? LEDS_WHITE_MIDDLE : LEDS_WHITE_EDGE;
+    if (want > 0) {
+      float centre = (a + b) / 2 / pitch - 0.5 + LED_OFFSET;   // in LED positions
+      first = (int)lroundf(centre - (want - 1) / 2.0f);
+      last  = first + want - 1;
+    }
     if (last < 0 || first >= NUM_LEDS) continue;
     first = max(first, 0); last = min(last, NUM_LEDS - 1);
     if (REVERSE_STRIP) { int f = NUM_LEDS - 1 - last; last = NUM_LEDS - 1 - first; first = f; }
@@ -811,6 +826,7 @@ void printHelp() {
     "  +    faster           -  slower           l  list songs\n"
     "  c    calibrate        w  Wi-Fi address      h  help\n"
     "  b    show the next key (dim blue) on/off\n"
+    "  [ ]  slide all lights left / right by one LED (use with c = calibrate)\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
@@ -828,6 +844,11 @@ void handleSerial() {
     switch (c) {
       case 'p': togglePause(); break;
       case 'b': showNext = !showNext; Serial.printf("Show next key: %s\n", showNext ? "ON" : "OFF"); break;
+      case '[': case ']':                           // calibrate: slide every key's lights by one LED
+        LED_OFFSET += (c == ']') ? 1.0f : -1.0f;
+        computeKeyLeds();
+        Serial.printf("LED_OFFSET = %.1f  (to keep it, put this number in the code)\n", LED_OFFSET);
+        break;
       case 's': stopSong(); Serial.println("Stopped"); break;
       case 'n': nextStep(); break;
       case 'm': setMode(!stepMode); break;
