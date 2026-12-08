@@ -18,6 +18,10 @@ STEM design capstone project.
 | `simulator/index.html` | Runs the v2 firmware logic in a browser, with a real-size piano and LED strip. Open it in Chrome, Edge or Safari. |
 | `test-files/bach_prelude.mid` | A two-hand piano test file (opening of Bach's Prelude in C) with sustain pedal. |
 
+## KeyGlow Adafruit (prototype)
+
+`firmware/KeyGlow_adafruit/` is a copy of KeyGlow v2 for the **Adafruit NeoPixel 332 LED/m silicone bead strip** (0.5 m, 165 LEDs, exactly 3 octaves from C3), with the measured black-key width (9.5 mm). Each white key lights 4–7 LEDs and each black key 2–3. KeyGlow v2 and KeyGlow Mic are unchanged and still set up for the 60 LED/m strip. Wire the strip by its own colours: red → VCC, black → GND, green → DATA1, at its input end; put its first LED at the left edge of C3.
+
 ## KeyGlow Mic (prototype)
 
 `firmware/KeyGlow_mic/` is a separate version with a **Wait for me** switch. **On**: KeyGlow lights the key, then waits until its **microphone hears that note** on the piano before moving on. It uses the microphone built into the WLED-ESP32 SP805E controller (IO36). KeyGlow v2 is unchanged.
