@@ -78,7 +78,7 @@ const uint8_t LEDS_BLACK        = 2;           // black keys
 // Fine-tuning: move lights by whole LEDs (+ = right, - = left).
 // 1. For a note name in EVERY octave (all C's, all D's, ...):
 //                         C   C#  D   D#  E   F   F#  G   G#  A   A#  B
-int8_t NOTE_SHIFTS[12] = { -2, 0,  -1, 0,  0,  0,  0,  0,  0,  0,  0,  0 };
+int8_t NOTE_SHIFTS[12] = { -2, -1, -1, -1, 0,  -1, -1, -1, -1, -1, 0,  -1 };   // calibrated on the piano
 // 2. For one single key, on top of that. MIDI numbers: C3 = 48, C4 (middle C) = 60, C5 = 72.
 //    Example: { 67, +1 },   // G4
 struct KeyShift { uint8_t note; int8_t leds; };
