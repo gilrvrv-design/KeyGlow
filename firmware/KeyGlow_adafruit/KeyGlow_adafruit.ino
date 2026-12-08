@@ -136,6 +136,10 @@ const char* STATE_NAMES[] = { "idle", "countin", "playing", "paused", "calibrate
 State state = IDLE;
 
 bool          showNext      = true;      // dim blue preview of the next key(s)
+// Tune mode (Serial Monitor 't'): shows one key at a time to line the LEDs up with the keys
+bool          tuneMode      = false;
+int           tuneKey       = 60;        // the key being tuned (60 = middle C)
+int           tuneLed       = -1;        // a single LED to show in white, or -1
 bool          stepMode      = false;
 uint16_t      stepIdx       = 0;
 unsigned long stepStartMs   = 0;
@@ -504,7 +508,18 @@ void lightNext(int i) {
     if (!(s.keys[k] & HELD)) lightNote(pitchOf(s.keys[k]), COLOR_NEXT);
 }
 
+void tunePrint();
+
 void render() {
+  if (tuneMode) {                               // Tune mode: this key in green, its neighbours dim blue
+    strip.clear();
+    for (int p = tuneKey - 1; p >= 21; p--) if (onStrip(p)) { lightNote(p, COLOR_NEXT); break; }
+    for (int p = tuneKey + 1; p <= 108; p++) if (onStrip(p)) { lightNote(p, COLOR_NEXT); break; }
+    lightNote(tuneKey, COLOR_PLAY);
+    if (tuneLed >= 0) strip.setPixelColor(tuneLed, Adafruit_NeoPixel::Color(255, 255, 255));
+    strip.show();
+    return;
+  }
   strip.clear();
   unsigned long now = millis();
 
@@ -863,6 +878,7 @@ void printHelp() {
     "  b    show the next key (dim blue) on/off\n"
     "  [ ]  slide all lights left / right by one LED (use with c = calibrate)\n"
     "  G +1   move every G (any note name, + right / - left);  G4 +1  move only G4;  k  list settings\n"
+    "  t    TUNE MODE: step through the keys one by one and line up each one's LEDs\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
@@ -912,6 +928,12 @@ void keyShiftCommand(const String& line) {         // "C4 +2", "D#4 -1", "Bb3 1"
   while (i < n && isdigit(line[i])) octave = octave * 10 + (line[i++] - '0');
   int midi = (octave + 1) * 12 + note;
   String rest = line.substring(i); rest.trim();
+  if (midi >= 21 && midi <= 108 && !rest.length()) {   // just a key name, e.g. "G4": tune that key
+    if (!tuneMode) { stopSong(); tuneMode = true; }
+    tuneKey = midi; tuneLed = -1;
+    tunePrint();
+    return;
+  }
   if (midi < 21 || midi > 108 || !rest.length()) { Serial.println("Type a key and a number, e.g.  G +1  or  G4 +1"); return; }
   int leds = rest.toInt();
   keyShift[midi] = constrain(leds, -20, 20);
@@ -920,6 +942,56 @@ void keyShiftCommand(const String& line) {         // "C4 +2", "D#4 -1", "Bb3 1"
   Serial.printf("%s%d moved %+d LEDs (on top of every-%s %+d) -> LEDs %d to %d. Type k to list the settings.\n",
                 NOTE_NAMES[midi % 12], octave, keyShift[midi], NOTE_NAMES[midi % 12], NOTE_SHIFTS[midi % 12],
                 keyFirst[midi], keyLast[midi]);
+}
+
+// ---- Tune mode
+void tunePrint() {
+  if (!onStrip(tuneKey)) {
+    Serial.printf("Tuning %s%d: not on the strip\n", NOTE_NAMES[tuneKey % 12], tuneKey / 12 - 1);
+    return;
+  }
+  Serial.printf("Tuning %s%d: LEDs %d to %d   (every %s %+d, this key %+d)\n",
+                NOTE_NAMES[tuneKey % 12], tuneKey / 12 - 1, keyFirst[tuneKey], keyLast[tuneKey],
+                NOTE_NAMES[tuneKey % 12], NOTE_SHIFTS[tuneKey % 12], keyShift[tuneKey]);
+}
+
+void tuneHelp() {
+  Serial.println(
+    "\nTUNE MODE: the key being tuned is green, its neighbours dim blue.\n"
+    "  >  next key          <  previous key       G4  jump to a key (any name + octave)\n"
+    "  ]  move right  [  move left    (this note in EVERY octave, e.g. all G's)\n"
+    "  .  move right  ,  move left    (only THIS key)\n"
+    "  57 + Enter  light LED number 57 in white (any number)      o  turn the white LED off\n"
+    "  k  print the settings to keep     x  leave tune mode\n");
+}
+
+// One character in tune mode. Returns true if it was used.
+bool tuneChar(char c) {
+  static int num = 0;
+  static bool haveNum = false;
+  if (c >= '0' && c <= '9') { num = num * 10 + (c - '0'); haveNum = true; return true; }
+  if (c == '\n' || c == '\r') {
+    if (haveNum) {
+      tuneLed = constrain(num, 0, NUM_LEDS - 1);
+      Serial.printf("LED %d is lit in white (o turns it off)\n", tuneLed);
+    }
+    num = 0; haveNum = false;
+    return true;
+  }
+  switch (c) {
+    case '>': for (int p = tuneKey + 1; p <= 108; p++) if (onStrip(p)) { tuneKey = p; break; } tuneLed = -1; tunePrint(); return true;
+    case '<': for (int p = tuneKey - 1; p >= 21; p--)  if (onStrip(p)) { tuneKey = p; break; } tuneLed = -1; tunePrint(); return true;
+    case ']': NOTE_SHIFTS[tuneKey % 12]++; computeKeyLeds(); tunePrint(); return true;
+    case '[': NOTE_SHIFTS[tuneKey % 12]--; computeKeyLeds(); tunePrint(); return true;
+    case '.': keyShift[tuneKey]++; computeKeyLeds(); tunePrint(); return true;
+    case ',': keyShift[tuneKey]--; computeKeyLeds(); tunePrint(); return true;
+    case 'k': printKeyShifts(); return true;
+    case 'h': tuneHelp(); return true;
+    case 'o': tuneLed = -1; Serial.println("White LED off"); return true;
+    case 'x': case 't': tuneMode = false; tuneLed = -1; Serial.println("Tune mode off. Type k to see the settings."); return true;
+    case ' ': return true;
+  }
+  return false;
 }
 
 void handleSerial() {
@@ -931,6 +1003,13 @@ void handleSerial() {
     if (inLine) {
       if (c == '\n' || c == '\r') { inLine = false; if (line.length()) keyShiftCommand(line); }
       else line += c;
+      continue;
+    }
+    if (tuneMode) { tuneChar(c); continue; }
+    if (c == 't') {
+      stopSong(); tuneMode = true; tuneLed = -1;
+      if (!onStrip(tuneKey)) tuneKey = lowestCovered();
+      tuneHelp(); tunePrint();
       continue;
     }
     if (c >= '0' && c <= '9') { selectSong(c - '0'); continue; }
