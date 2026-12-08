@@ -1,7 +1,15 @@
 /*
   KeyGlow Adafruit — PROTOTYPE for the Adafruit NeoPixel 332 LED/m silicone bead strip
-  (0.5 m, 165 LEDs, exactly 3 octaves from C3). A copy of KeyGlow v2 with the strip
-  settings and the measured black-key width changed. KeyGlow v2 itself is unchanged.
+  (0.5 m, 165 LEDs, exactly 3 octaves from C3), with everything from KeyGlow Mic:
+  "Wait for me" with the microphone, the repeated-key blink, and the rest.
+  Adds: 4 / 3 / 2 LEDs per key, the piano calibration (NOTE_SHIFTS) and Tune mode
+  (Serial Monitor 't'). KeyGlow v2 and KeyGlow Mic themselves are unchanged.
+
+  Based on KeyGlow Mic — prototype with LISTEN mode (separate from KeyGlow v2)
+
+  "Wait for me" ON lights the next key(s), then waits until the microphone hears
+  that note played on the piano before moving on. OFF plays at the set tempo. See mic.h for how notes are recognised.
+  Everything else works like KeyGlow v2. Serial Monitor: 'd' shows what the mic hears.
 
   Based on KeyGlow v2 — LED piano teaching attachment (ESP32 + WS2812B + Wi-Fi web app)
 
@@ -41,6 +49,7 @@
 #include "songs.h"
 #include "webpage.h"
 #include "piano_samples.h"
+#include "mic.h"
 
 // ============================ SETTINGS =====================================
 // KeyGlow's own hotspot, used the first time (to set up your Wi-Fi) and whenever
@@ -99,6 +108,7 @@ const float KEY_GAP_MM   = 1.5;                // dark gap between neighbouring 
 
 const float   GAP_FRACTION   = 0.15;           // keys go dark for the last 15% before they're played again
 const uint8_t COUNT_IN_BEATS = 4;
+const uint16_t REPEAT_BLINK_MS = 200;          // Wait for me: a repeated key goes dark this long after it's heard
 
 #define MAX_STEPS 2500                          // longest song the ESP32 will accept
 #define MAX_POLY  8                             // most keys lit at the same time
@@ -140,7 +150,9 @@ bool          showNext      = true;      // dim blue preview of the next key(s)
 bool          tuneMode      = false;
 int           tuneKey       = 60;        // the key being tuned (60 = middle C)
 int           tuneLed       = -1;        // a single LED to show in white, or -1
-bool          stepMode      = false;
+bool          stepMode      = false;     // STEP and LISTEN both wait at each step
+bool          listenMode    = false;     // LISTEN: the microphone moves on, not a button
+bool          micDebug      = false;     // Serial Monitor 'd': print what the mic hears
 uint16_t      stepIdx       = 0;
 unsigned long stepStartMs   = 0;
 unsigned long pausedElapsed = 0;
@@ -425,11 +437,29 @@ void advance() {
   }
 }
 
+// Keys to switch off briefly because the next step plays them again (Wait for me)
+uint8_t repeatKeys[MAX_POLY], repeatN = 0;
+unsigned long repeatBlinkAt = 0;
+
 void nextStep() {
   if (state != PLAYING && state != PAUSED) return;
+  uint8_t before[MAX_POLY], nb = 0;               // keys played in the step we're leaving
+  for (uint8_t k = 0; k < steps[stepIdx].n; k++)
+    if (!(steps[stepIdx].keys[k] & HELD)) before[nb++] = pitchOf(steps[stepIdx].keys[k]);
   stepStartMs = millis();
   pausedElapsed = 0;
   advance();
+  // If the new step asks for the same key again, blink it off for a moment so it
+  // doesn't just stay on: then it's clear a new press is needed.
+  repeatN = 0;
+  if (listenMode && state == PLAYING)
+    for (uint8_t k = 0; k < steps[stepIdx].n; k++) {
+      uint16_t key = steps[stepIdx].keys[k];
+      if (key & HELD) continue;
+      for (uint8_t b = 0; b < nb; b++)
+        if (before[b] == pitchOf(key)) { repeatKeys[repeatN++] = pitchOf(key); break; }
+    }
+  repeatBlinkAt = millis();
 }
 
 void togglePause() {
@@ -459,6 +489,15 @@ void setMode(bool step) {
     }
   }
   Serial.printf("Mode: %s\n", stepMode ? "STEP" : "AUTO");
+}
+
+const char* modeName() { return listenMode ? "listen" : "auto"; }
+
+// "Wait for me": on = "listen" (wait until the mic hears the key), off = "auto" (play at tempo)
+void setModeByName(const String& v) {
+  listenMode = (v == "listen" || v == "on");
+  setMode(listenMode);
+  Serial.printf("Wait for me: %s\n", listenMode ? "ON" : "OFF");
 }
 
 void setTempo(float scale) {
@@ -535,6 +574,8 @@ void render() {
     bool inGap = state == PLAYING && !stepMode &&
                  (now - stepStartMs) >= stepMs(stepIdx) * (1.0 - GAP_FRACTION);
     lightStep(stepIdx, inGap);
+    if (listenMode && now - repeatBlinkAt < REPEAT_BLINK_MS)       // repeated key: a short dark blink
+      for (uint8_t k = 0; k < repeatN; k++) lightNote(repeatKeys[k], 0);
   }
   strip.show();
 }
@@ -562,7 +603,7 @@ void sendStatus() {
   String j;
   j.reserve(300);
   j += "{\"state\":\""; j += STATE_NAMES[state];
-  j += "\",\"mode\":\""; j += stepMode ? "step" : "auto";
+  j += "\",\"mode\":\""; j += modeName();
   j += "\",\"shownext\":"; j += showNext ? "true" : "false";
   j += ",\"tempo\":"; j += String((int)lroundf(tempoScale * 100));
   j += ",\"song\":"; j += String(songIdx);
@@ -582,7 +623,14 @@ void sendStatus() {
   j += ",\"bpm\":"; j += String(songBpm);
   j += ",\"beats\":"; j += String(COUNT_IN_BEATS);
   j += ",\"ver\":"; j += String(songVer);
-  j += "}";
+  MicListen m = micSnapshot();               // what the microphone is doing
+  j += ",\"mic\":{\"lvl\":"; j += String(m.level, 1);
+  j += ",\"heard\":"; j += String(m.heard);
+  j += ",\"sens\":"; j += String(micSensitivity, 1);
+  j += ",\"want\":[";
+  for (int i = 0; i < m.nTarget; i++) { if (i) j += ","; j += String(m.target[i]); }
+  j += "],\"got\":"; j += String(m.matched);
+  j += "}}";
   server.send(200, "application/json", j);
 }
 
@@ -603,7 +651,8 @@ void handleCmd() {
   if      (c == "play")      togglePause();
   else if (c == "stop")      stopSong();
   else if (c == "next")      nextStep();
-  else if (c == "mode")      setMode(v == "step");
+  else if (c == "mode")      setModeByName(v);
+  else if (c == "micsens")   micSensitivity = constrain(v.toFloat(), 1.5f, 20.0f);
   else if (c == "tempo")     setTempo(v.toInt() / 100.0);
   else if (c == "select")    selectSong(v.toInt());
   else if (c == "calibrate") startCalibrate();
@@ -879,6 +928,7 @@ void printHelp() {
     "  [ ]  slide all lights left / right by one LED (use with c = calibrate)\n"
     "  G +1   move every G (any note name, + right / - left);  G4 +1  move only G4;  k  list settings\n"
     "  t    TUNE MODE: step through the keys one by one and line up each one's LEDs\n"
+    "  m    wait for me on/off  d  show what the microphone hears\n"
     "  Hold BOOT for 5 s to forget the saved Wi-Fi.\n");
 }
 
@@ -1024,7 +1074,8 @@ void handleSerial() {
         break;
       case 's': stopSong(); Serial.println("Stopped"); break;
       case 'n': nextStep(); break;
-      case 'm': setMode(!stepMode); break;
+      case 'm': setModeByName(listenMode ? "auto" : "listen"); break;
+      case 'd': micDebug = !micDebug; Serial.printf("Mic debug %s\n", micDebug ? "on" : "off"); break;
       case '+': setTempo(tempoScale * 1.1f); break;
       case '-': setTempo(tempoScale / 1.1f); break;
       case 'l': printSongs(); break;
@@ -1040,6 +1091,45 @@ void handleSerial() {
   }
 }
 
+// ---------------------------------------------------------------- LISTEN mode
+
+// Tell the microphone which notes to wait for whenever the step changes,
+// and move on once it has heard all of them.
+void listenTick() {
+  static uint32_t lastKey = 0xFFFFFFFF;
+  bool listening = listenMode && state == PLAYING;
+  uint32_t key = listening ? ((uint32_t)songVer << 16 | stepIdx) : 0xFFFFFFFE;
+  if (key != lastKey) {
+    lastKey = key;
+    uint8_t notes[MAX_POLY], n = 0;
+    if (listening)
+      for (uint8_t k = 0; k < steps[stepIdx].n; k++)
+        if (!(steps[stepIdx].keys[k] & HELD)) notes[n++] = pitchOf(steps[stepIdx].keys[k]);
+    micListenFor(notes, n);
+    return;
+  }
+  if (listening && micAllHeard()) {
+    Serial.println("Heard it!");
+    nextStep();
+  }
+}
+
+void micDebugTick() {
+  static unsigned long last = 0;
+  if (!micDebug || millis() - last < 250) return;
+  last = millis();
+  MicListen m = micSnapshot();
+  static const char* NM[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+  if (m.heard < 0) Serial.printf("mic level %6.1f x room | hearing -", m.level);
+  else Serial.printf("mic level %6.1f x room | hearing %s%d", m.level, NM[m.heard % 12], m.heard / 12 - 1);
+  if (m.nTarget) {
+    Serial.print(" | waiting for");
+    for (int i = 0; i < m.nTarget; i++)
+      Serial.printf(" %s%d%s", NM[m.target[i] % 12], m.target[i] / 12 - 1, (m.matched & (1 << i)) ? "(heard)" : "");
+  }
+  Serial.println();
+}
+
 // ---------------------------------------------------------------- main
 void setup() {
   Serial.begin(115200);
@@ -1047,13 +1137,14 @@ void setup() {
   steps = (Step*)calloc(MAX_STEPS, sizeof(Step));
   if (!steps) { Serial.println("Not enough memory for songs!"); while (true) delay(1000); }
   computeKeyLeds();
+  micBegin();
   strip.begin();
   strip.setBrightness(BRIGHTNESS);
   strip.clear();
   strip.show();
 
   delay(500);
-  Serial.println("\n=== KeyGlow Adafruit (prototype) ===");
+  Serial.println("\n=== KeyGlow Adafruit (prototype, with mic) ===");
   loadBuiltin(0);
   setupWifi();
   setupWeb();
@@ -1065,6 +1156,8 @@ void setup() {
 void loop() {
   server.handleClient();
   wifiTick();
+  listenTick();
+  micDebugTick();
   handleSerial();
   handleButton();
   update();

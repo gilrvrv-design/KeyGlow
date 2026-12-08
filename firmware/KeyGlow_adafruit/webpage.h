@@ -1,4 +1,5 @@
-// webpage.h — the KeyGlow web app, served by the ESP32 at http://192.168.4.1
+// webpage.h — the KeyGlow Adafruit prototype web app (same as KeyGlow Mic's) (KeyGlow v2 plus Listen mode and the microphone panel)
+// Based on the KeyGlow web app, served by the ESP32 at http://192.168.4.1
 //
 // Everything (HTML, CSS, JavaScript, MIDI reader) is in this one string because
 // the ESP32's Wi-Fi network has no internet, so the page can't load anything
@@ -44,6 +45,9 @@ const char PAGE[] = R"KG(<!doctype html>
   .kbd .left { fill: var(--now); }
   .kbd .next { fill: var(--next); }
   .kbd text { font-size: 8px; fill: #7b7b88; text-anchor: middle; pointer-events: none; }
+  .micbox { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #1c1c22; }
+  .meter { height: 8px; background: #26262e; border-radius: 99px; margin-top: 8px; overflow: hidden; }
+  #micBar { height: 100%; width: 0; background: var(--now); transition: width .12s; }
   .legend { display: flex; gap: 16px; font-size: 13px; color: var(--muted); margin-top: 8px; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
   .controls button { white-space: nowrap; padding: 10px 8px; }
@@ -108,19 +112,31 @@ const char PAGE[] = R"KG(<!doctype html>
                         <span id="legendNext"><i class="dot" style="background:var(--next)"></i>Next</span></div>
     <div class="controls">
       <button id="playBtn" class="primary">Play</button>
-      <button id="nextBtn">Next</button>
+      <button id="nextBtn">Skip</button>
       <button id="stopBtn">Stop</button>
     </div>
     <div class="row">
+      <span class="label">Wait for me</span>
       <div class="seg" id="modeSeg">
-        <button data-mode="auto">Auto</button>
-        <button data-mode="step">Step</button>
+        <button data-mode="auto">Off</button>
+        <button data-mode="listen">On</button>
       </div>
-      <span class="hint" id="modeHint">Plays at the set tempo.</span>
     </div>
+    <p class="hint" id="modeHint">Plays at the set tempo.</p>
     <div class="row">
       <span class="label">Show next key</span>
       <div class="seg" id="nextSeg"><button data-next="0">Off</button><button data-next="1">On</button></div>
+    </div>
+    <div class="micbox">
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <span class="label">Microphone</span><span class="hint" id="micHeard" style="margin:0">Hearing: –</span>
+      </div>
+      <div class="meter" aria-hidden="true"><div id="micBar"></div></div>
+      <p class="hint" id="micWant" style="margin:6px 0 0"></p>
+      <label class="tempo"><span>Sensitivity</span>
+        <input type="range" id="micSens" min="1" max="8" step="0.5" value="3">
+        <output id="micSensOut">3</output></label>
+      <p class="hint">Turn it up if Listen mode misses notes played softly. Turn it down if it moves on by itself in a noisy room.</p>
     </div>
     <label class="tempo"><span>Tempo</span>
       <input type="range" id="tempo" min="30" max="200" step="5" value="100">
@@ -230,6 +246,23 @@ async function poll() {
   setTimeout(poll, document.hidden ? 2000 : busy ? 150 : 300);   // check more often while playing
 }
 
+// ------------------------------------------------------------ microphone panel
+// Sensitivity slider: right = more sensitive. The ESP32 wants "how many times louder
+// than the room", so slider 3 = 4x, 1 = 12x, 8 = 1.5x.
+let draggingSens = false;
+function showMic(m) {
+  if (!m) return;
+  const pct = m.lvl <= 1 ? 0 : Math.min(100, Math.log10(m.lvl) * 40);
+  $('micBar').style.width = pct + '%';
+  $('micHeard').textContent = 'Hearing: ' + (m.heard >= 0 ? noteName(m.heard) : '–');
+  $('micWant').textContent = m.want && m.want.length
+    ? 'Waiting for: ' + m.want.map((p, i) => noteName(p) + ((m.got >> i) & 1 ? ' ✓' : '')).join('  ')
+    : 'In Listen mode, this shows the note KeyGlow is waiting for.';
+  if (!draggingSens) { const v = Math.round(12 / m.sens * 2) / 2; $('micSens').value = v; $('micSensOut').textContent = v; }
+}
+$('micSens').oninput = e => { draggingSens = true; $('micSensOut').textContent = e.target.value; };
+$('micSens').onchange = e => { draggingSens = false; cmd('micsens', (12 / +e.target.value).toFixed(2)); };
+
 // ------------------------------------------------------------ status display
 const STATE_TEXT = { idle: 'Ready', countin: 'Get ready…', playing: 'Playing', paused: 'Paused', calibrate: 'Calibrating' };
 
@@ -248,7 +281,10 @@ function showStatus(s) {
   $('nextBtn').disabled = !(s.state === 'playing' || s.state === 'paused');
 
   document.querySelectorAll('#modeSeg button').forEach(b => b.classList.toggle('active', b.dataset.mode === s.mode));
-  $('modeHint').textContent = s.mode === 'step' ? 'Waits for you. Tap Next.' : 'Plays at the set tempo.';
+  $('modeHint').textContent = s.mode === 'listen'
+    ? 'On: play the lit key on the piano and KeyGlow moves on when it hears it. Skip jumps past a note.'
+    : 'Off: plays at the set tempo without waiting for you.';
+  showMic(s.mic);
 
   if (!draggingTempo) { $('tempo').value = s.tempo; $('tempoOut').textContent = s.tempo + '%'; }
 
@@ -721,6 +757,10 @@ function hardSync(P, now, ts) {
 // Called with every status reply and how long it took (ms)
 function onTiming(s, rtt) {
   if (!soundOn || !sampler.ctx || !s) return;
+  if (s.mode === 'listen') {                                // the microphone would hear the phone, so stay quiet
+    if (sync || live.length) stopLive();
+    sync = null; lastStepPlayed = -1; return;
+  }
   if (s.ver !== songVer) {
     if (!loadingSong) { loadingSong = true; loadSong(s).catch(() => {}).finally(() => { loadingSong = false; }); }
     stopLive(); sync = null; return;

@@ -20,7 +20,7 @@ STEM design capstone project.
 
 ## KeyGlow Adafruit (prototype)
 
-`firmware/KeyGlow_adafruit/` is a copy of KeyGlow v2 for the **Adafruit NeoPixel 332 LED/m silicone bead strip** (0.5 m, 165 LEDs, exactly 3 octaves from C3), with the measured black-key width (9.5 mm). Each white key lights 4–7 LEDs and each black key 2–3. KeyGlow v2 and KeyGlow Mic are unchanged and still set up for the 60 LED/m strip. Wire the strip by its own colours: red → VCC, black → GND, green → DATA1, at its input end; put its first LED at the left edge of C3.
+`firmware/KeyGlow_adafruit/` is KeyGlow Mic (Wait for me with the microphone, the repeated-key blink, synced phone sound, home Wi-Fi) set up for the **Adafruit NeoPixel 332 LED/m silicone bead strip** (0.5 m, 165 LEDs, exactly 3 octaves from C3), with the measured black-key width (9.5 mm). C, E, F, B light 4 LEDs, D, G, A light 3 (between the black keys), black keys light 2. `NOTE_SHIFTS` holds the calibration made on the piano, for every octave; **Tune mode** (Serial Monitor `t`) steps through the keys to fine-tune them: `>`/`<` next/previous key, `]`/`[` move that note in every octave, `.`/`,` move only that key, a number lights that single LED, `k` prints the settings, `x` leaves. KeyGlow v2 and KeyGlow Mic are unchanged and still set up for the 60 LED/m strip. Wire the strip by its own colours: red → VCC, black → GND, green → DATA1, at its input end; put its first LED at the left edge of C3.
 
 ## KeyGlow Mic (prototype)
 
