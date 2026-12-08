@@ -81,7 +81,7 @@ const uint8_t LEDS_BLACK        = 2;           // black keys
 //       Type  k  to print the list to paste here, so it stays after a restart.
 struct KeyShift { uint8_t note; int8_t leds; };
 const KeyShift KEY_SHIFTS[] = {
-  { 60, +2 },   // C4: 2 LEDs to the right
+  { 60, -2 },   // C4: 2 LEDs to the left
   { 62, -1 },   // D4: 1 LED to the left
 };
 const bool    REVERSE_STRIP  = false;          // true if the strip's input end is at the right
