@@ -18,6 +18,10 @@ STEM design capstone project.
 | `simulator/index.html` | Runs the v2 firmware logic in a browser, with a real-size piano and LED strip. Open it in Chrome, Edge or Safari. |
 | `test-files/bach_prelude.mid` | A two-hand piano test file (opening of Bach's Prelude in C) with sustain pedal. |
 
+## KeyGlow Demo (both strips at once)
+
+`firmware/KeyGlow_demo/` drives **both** LED strips from one box, for showing them side by side: the Amazon 1 m 60 LEDs/m strip on **DATA1 (IO16)** (one LED per key from C2, like KeyGlow v2) and the Adafruit strip on **DATA2 (IO2)** (calibrated, 4/3/2 LEDs per key, from C3). The page's **LED strip: Amazon | Adafruit | Both** switch (Serial `v`) picks which one lights; it starts on Both. Everything else is the KeyGlow Adafruit prototype, with the microphone. Both strips' red to VCC and black/white to GND; both run from the 5 V supply.
+
 ## KeyGlow Adafruit (prototype)
 
 `firmware/KeyGlow_adafruit/` is KeyGlow Mic (Wait for me with the microphone, the repeated-key blink, synced phone sound, home Wi-Fi) set up for the **Adafruit NeoPixel 332 LED/m silicone bead strip** (0.5 m, 165 LEDs, exactly 3 octaves from C3), with the measured black-key width (9.5 mm). C, E, F, B light 4 LEDs, D, G, A light 3 (between the black keys), black keys light 2. `NOTE_SHIFTS` holds the calibration made on the piano, for every octave; **Tune mode** (Serial Monitor `t`) steps through the keys to fine-tune them: `>`/`<` next/previous key, `]`/`[` move that note in every octave, `.`/`,` move only that key, a number lights that single LED, `k` prints the settings, `x` leaves. KeyGlow v2 and KeyGlow Mic are unchanged and still set up for the 60 LED/m strip. Wire the strip by its own colours: red → VCC, black → GND, green → DATA1, at its input end; put its first LED at the left edge of C3.
