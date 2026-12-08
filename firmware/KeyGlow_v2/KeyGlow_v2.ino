@@ -53,14 +53,14 @@ const char* HOTSPOT_PASSWORD = "keyglow123";   // at least 8 characters
 // Place the strip so its FIRST LED is at the LEFT EDGE of the LOWEST_NOTE key
 // (LOWEST_NOTE must be a white key), then check with Calibrate.
 //
-// Adafruit NeoPixel 332 LED/m silicone bead, 0.5 m = 165 LEDs: exactly 3 octaves, C3 to C6.
-#define NUM_LEDS    165
-const float   LEDS_PER_METER = 332.0;
-const uint8_t LOWEST_NOTE    = 48;             // 48 = C3
 // 1 m strip, 60 LEDs/m (the Amazon strip): about C2 to C7 (some neighbouring keys share an LED).
-// #define NUM_LEDS    60
-// const float   LEDS_PER_METER = 60.0;
-// const uint8_t LOWEST_NOTE    = 36;         // 36 = C2
+#define NUM_LEDS    60
+const float   LEDS_PER_METER = 60.0;
+const uint8_t LOWEST_NOTE    = 36;             // 36 = C2
+// Adafruit NeoPixel 332 LED/m silicone bead, 0.5 m = 165 LEDs: about 3 octaves, C3 to B5.
+// #define NUM_LEDS    165
+// const float   LEDS_PER_METER = 332.0;
+// const uint8_t LOWEST_NOTE    = 48;         // 48 = C3
 // Full piano, all 88 keys (A0-C8), about 1.23 m. At 332 LEDs/m that is about 410 LEDs.
 // #define NUM_LEDS    410
 // const float   LEDS_PER_METER = 332.0;
@@ -73,7 +73,7 @@ const bool    REVERSE_STRIP  = false;          // true if the strip's input end 
 // back of the keyboard: white keys between their black neighbours, black keys where
 // they really sit (a little off-centre, as on a real piano).
 const float WHITE_KEY_MM = 165.0 / 7;          // a standard octave is 165 mm wide
-const float BLACK_KEY_MM = 9.5;                // width of a black key (measured: a little under 1 cm)
+const float BLACK_KEY_MM = 11.0;               // width of a black key
 const float KEY_GAP_MM   = 1.5;                // dark gap between neighbouring keys' lights
 
 const float   GAP_FRACTION   = 0.15;           // keys go dark for the last 15% before they're played again
